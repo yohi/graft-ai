@@ -103,6 +103,16 @@ export function assertAnalyticsComposeConfiguration(
   }
 }
 
+export function resolveAnalyticsComposeFile(
+  testDatabase: boolean,
+  configuredComposeFile?: string,
+): string {
+  return resolve(
+    configuredComposeFile ??
+      (testDatabase ? testComposeFile : defaultComposeFile),
+  );
+}
+
 async function readContainerIdentity(
   composeFile: string,
   service: string,
@@ -131,8 +141,9 @@ export async function verifyAnalyticsDatabaseIdentity(
   try {
     const context = await docker(["context", "show"]);
     if (!context) throw new Error("Docker context is unavailable");
-    const composeFile = resolve(
-      process.env["ANALYTICS_COMPOSE_FILE"] ?? defaultComposeFile,
+    const composeFile = resolveAnalyticsComposeFile(
+      process.env["ANALYTICS_TEST_DATABASE"] === "1",
+      process.env["ANALYTICS_COMPOSE_FILE"],
     );
     const config = JSON.parse(
       await docker([

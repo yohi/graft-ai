@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import * as databaseIdentity from "../src/database-identity.js";
 
 type ComposeIdentity = {
@@ -15,6 +16,11 @@ type ComposeValidator = (
   volumeName: string,
   networkName: string,
 ) => void;
+
+type ComposeFileResolver = (
+  testDatabase: boolean,
+  configuredComposeFile?: string,
+) => string;
 
 const productionIdentity: ComposeIdentity = {
   composeFile: "docker-compose.yaml",
@@ -60,6 +66,21 @@ function validate(identity: ComposeIdentity): void {
   );
 }
 
+function resolveComposeFile(
+  testDatabase: boolean,
+  configuredComposeFile?: string,
+): string {
+  const resolver = (databaseIdentity as Record<string, unknown>)[
+    "resolveAnalyticsComposeFile"
+  ];
+  assert.equal(
+    typeof resolver,
+    "function",
+    "compose file resolver must be exported",
+  );
+  return (resolver as ComposeFileResolver)(testDatabase, configuredComposeFile);
+}
+
 function changed(
   identity: ComposeIdentity,
   key: keyof ComposeIdentity,
@@ -67,6 +88,30 @@ function changed(
 ): ComposeIdentity {
   return { ...identity, [key]: value };
 }
+
+test("selects the test Compose file by default in test mode", () => {
+  assert.equal(
+    resolveComposeFile(true),
+    fileURLToPath(new URL("../docker-compose.test.yaml", import.meta.url)),
+  );
+});
+
+test("selects the production Compose file by default outside test mode", () => {
+  assert.equal(
+    resolveComposeFile(false),
+    fileURLToPath(new URL("../docker-compose.yaml", import.meta.url)),
+  );
+});
+
+test("preserves an explicitly configured Compose file", () => {
+  const configuredComposeFile = fileURLToPath(
+    new URL("../docker-compose.yaml", import.meta.url),
+  );
+  assert.equal(
+    resolveComposeFile(true, configuredComposeFile),
+    configuredComposeFile,
+  );
+});
 
 test("accepts the canonical Analytics production Compose identity", () => {
   withTestMode(false, () => {

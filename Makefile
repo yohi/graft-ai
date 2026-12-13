@@ -1,8 +1,11 @@
-.PHONY: install fmt validate test typecheck plan apply dev deploy deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke analytics-secrets analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-test-up analytics-test-migrate analytics-test-integration analytics-test-down analytics-collect analytics-analyze
+.PHONY: install fmt validate test typecheck plan apply dev deploy deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke analytics-secrets analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-test-up analytics-test-migrate analytics-test-integration analytics-test-down analytics-collect analytics-analyze analytics-metabase-secrets analytics-metabase-up analytics-metabase-down analytics-metabase-status analytics-metabase-setup
 
 ANALYTICS_COMPOSE = docker compose --project-directory analytics --project-name graft-ai-analytics -f analytics/docker-compose.yaml
 ANALYTICS_TEST_COMPOSE = docker compose --project-directory analytics --project-name graft-ai-analytics-test -f analytics/docker-compose.test.yaml
+ANALYTICS_METABASE_COMPOSE = METABASE_SECRET_DIR="$(METABASE_SECRET_DIR)" docker compose --project-directory analytics --project-name graft-ai-metabase -f analytics/docker-compose.metabase.yaml
 ANALYTICS_TEST_ENV = ANALYTICS_TEST_DATABASE=1 ANALYTICS_DB_HOST=127.0.0.1 ANALYTICS_DB_PORT=55433 ANALYTICS_DB_NAME=graft_analytics_test ANALYTICS_SECRET_DIR=.secrets-test
+ANALYTICS_SECRET_DIR ?= analytics/.secrets
+METABASE_SECRET_DIR ?= $(abspath analytics/.metabase-secrets)
 
 OTEL_PAYLOAD_STORE ?= d1
 OTEL_PAYLOAD_R2_DRAIN ?= false
@@ -204,6 +207,21 @@ analytics-collect:
 
 analytics-analyze:
 	cd analytics && npm run cli -- analyze
+
+analytics-metabase-secrets:
+	cd analytics && ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" METABASE_SECRET_DIR="$(METABASE_SECRET_DIR)" npm run metabase:secrets
+
+analytics-metabase-up: analytics-metabase-secrets
+	$(ANALYTICS_METABASE_COMPOSE) up -d --wait
+
+analytics-metabase-down:
+	$(ANALYTICS_METABASE_COMPOSE) stop
+
+analytics-metabase-status:
+	$(ANALYTICS_METABASE_COMPOSE) ps
+
+analytics-metabase-setup: analytics-metabase-up
+	@printf '%s\n' 'Metabase is ready at http://127.0.0.1:3001. Complete the first-run setup and follow docs/development-analytics.md for the read-only database and Dashboard setup.'
 
 deploy-dashboards:
 	node scripts/deploy-dashboards.mjs

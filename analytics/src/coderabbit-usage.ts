@@ -459,6 +459,25 @@ function errorCode(error: unknown): string {
     : "internal";
 }
 
+async function recordCreditsNotAttempted(
+  client: Parameters<typeof recordProviderCollectionStatus>[0],
+  observedAt: Date,
+  status: "blocked" | "failed" | "schema_error",
+  code: string,
+): Promise<void> {
+  await recordProviderCollectionStatus(client, {
+    provider: "coderabbit",
+    sourceId: "coderabbit-credits",
+    observedAt,
+    status,
+    coverage: {
+      prepaid: "not_attempted",
+      legacyCli: "not_attempted",
+    },
+    errorCode: code,
+  });
+}
+
 export async function collectCodeRabbitUsage(
   pool: Pool,
   options: {
@@ -474,16 +493,22 @@ export async function collectCodeRabbitUsage(
       options.keyPath ?? DEFAULT_CODERABBIT_KEY_FILE,
     );
   } catch {
-    await withTransaction(pool, (client) =>
-      recordProviderCollectionStatus(client, {
+    await withTransaction(pool, async (client) => {
+      await recordProviderCollectionStatus(client, {
         provider: "coderabbit",
         sourceId: "coderabbit-usage",
         observedAt,
         status: "blocked",
         coverage: { usage: "not_collected", credits: "not_collected" },
         errorCode: "credential_unavailable",
-      }),
-    );
+      });
+      await recordCreditsNotAttempted(
+        client,
+        observedAt,
+        "blocked",
+        "credential_unavailable",
+      );
+    });
     return {
       provider: "coderabbit",
       sourceId: "coderabbit-usage",
@@ -507,16 +532,17 @@ export async function collectCodeRabbitUsage(
         : code === "schema"
           ? "schema_error"
           : "failed";
-    await withTransaction(pool, (client) =>
-      recordProviderCollectionStatus(client, {
+    await withTransaction(pool, async (client) => {
+      await recordProviderCollectionStatus(client, {
         provider: "coderabbit",
         sourceId: "coderabbit-usage",
         observedAt,
         status,
         coverage: { usage: status, credits: "not_attempted" },
         errorCode: code,
-      }),
-    );
+      });
+      await recordCreditsNotAttempted(client, observedAt, status, code);
+    });
     return {
       provider: "coderabbit",
       sourceId: "coderabbit-usage",
@@ -531,16 +557,22 @@ export async function collectCodeRabbitUsage(
     };
   }
   if (parsed.status === "schema_error") {
-    await withTransaction(pool, (client) =>
-      recordProviderCollectionStatus(client, {
+    await withTransaction(pool, async (client) => {
+      await recordProviderCollectionStatus(client, {
         provider: "coderabbit",
         sourceId: "coderabbit-usage",
         observedAt,
         status: "schema_error",
         coverage: { usage: "schema_error", credits: "not_attempted" },
         errorCode: "schema",
-      }),
-    );
+      });
+      await recordCreditsNotAttempted(
+        client,
+        observedAt,
+        "schema_error",
+        "schema",
+      );
+    });
     return {
       provider: "coderabbit",
       sourceId: "coderabbit-usage",

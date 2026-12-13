@@ -10,7 +10,13 @@ function loadComposeConfig() {
   const result = spawnSync(
     "docker",
     ["compose", "-f", composePath, "config", "--format", "json"],
-    { encoding: "utf8" },
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        METABASE_SECRET_DIR: "/isolated/test/metabase-secrets",
+      },
+    },
   );
   assert.equal(
     result.status,
@@ -50,6 +56,10 @@ test("Metabase is an optional isolated Compose stack", () => {
     config.volumes["metabase-app-data"].name,
     "graft-ai-metabase-app-pgdata",
   );
+  assert.equal(
+    config.secrets.metabase_app_db_password.file,
+    "/isolated/test/metabase-secrets/app_db_password",
+  );
   assert.equal(services["metabase-postgres"].ports, undefined);
   assert.equal(services["metabase-postgres"].networks.analytics, undefined);
 
@@ -61,11 +71,19 @@ test("Metabase is an optional isolated Compose stack", () => {
   }
   assert.match(
     makefile,
-    /ANALYTICS_METABASE_COMPOSE = docker compose .*graft-ai-metabase/,
+    /ANALYTICS_METABASE_COMPOSE = METABASE_SECRET_DIR="\$\(METABASE_SECRET_DIR\)" docker compose .*graft-ai-metabase/,
   );
   assert.match(
     makefile,
     /analytics-metabase-up:[\s\S]*?\$\(ANALYTICS_METABASE_COMPOSE\) up -d/,
+  );
+  assert.match(
+    makefile,
+    /METABASE_SECRET_DIR="\$\(METABASE_SECRET_DIR\)" npm run metabase:secrets/,
+  );
+  assert.match(
+    makefile,
+    /ANALYTICS_METABASE_COMPOSE = METABASE_SECRET_DIR="\$\(METABASE_SECRET_DIR\)" docker compose/,
   );
   assert.doesNotMatch(makefile, /analytics-metabase-up: analytics-up/);
 });

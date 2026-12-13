@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
+  collectCodeRabbitUsage,
   parseCodeRabbitUsage,
   usageEndpointObservations,
 } from "../src/coderabbit-usage.js";
@@ -137,4 +141,49 @@ test("keeps credit endpoint observations separate from usage endpoint observatio
     ),
     ["billing_period", "review_spending_cap", "included_reviews"],
   );
+});
+
+test("records the latest Credits collection as blocked when credentials are missing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "graft-ai-coderabbit-"));
+  const statuses: Array<{
+    sourceId: string;
+    status: string;
+    coverage: string;
+  }> = [];
+  const pool = {
+    connect: async () => ({
+      query: async (sql: string, values?: unknown[]) => {
+        if (sql.includes("INSERT INTO analytics.provider_collection_status")) {
+          statuses.push({
+            sourceId: String(values?.[1]),
+            status: String(values?.[4]),
+            coverage: String(values?.[5]),
+          });
+        }
+      },
+      release: () => undefined,
+    }),
+  };
+
+  try {
+    const result = await collectCodeRabbitUsage(pool as never, {
+      keyPath: join(root, "missing-key"),
+      observedAt,
+    });
+
+    assert.equal(result.status, "blocked");
+    assert.deepEqual(
+      statuses.map(({ sourceId, status }) => ({ sourceId, status })),
+      [
+        { sourceId: "coderabbit-usage", status: "blocked" },
+        { sourceId: "coderabbit-credits", status: "blocked" },
+      ],
+    );
+    assert.deepEqual(JSON.parse(statuses[1]!.coverage), {
+      prepaid: "not_attempted",
+      legacyCli: "not_attempted",
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

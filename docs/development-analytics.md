@@ -137,13 +137,41 @@ ANALYTICS_SECRET_DIR=/path/to/existing-worktree/analytics/.secrets \
 cd ..
 ```
 
-`ANALYTICS_SECRET_DIR` is a local path and must not be committed. The target
-copies the existing `reader_password` into the ignored
-`analytics/.metabase-secrets/` directory without changing the source file and
-creates an application-database password there if it does not already exist.
-Both files are restricted to the current user. If the credentials are not
-available, setup stops instead of generating replacement Analytics
-credentials.
+`ANALYTICS_SECRET_DIR` is a local path and must not be committed. The default
+Metabase secret directory is the ignored `analytics/.metabase-secrets/`. Set
+`METABASE_SECRET_DIR` to an absolute, user-private directory outside the
+checkout to share the same credentials between worktrees:
+
+```bash
+install -d -m 700 "$HOME/.local/share/graft-ai/metabase-secrets"
+make analytics-metabase-up \
+  METABASE_SECRET_DIR="$HOME/.local/share/graft-ai/metabase-secrets" \
+  ANALYTICS_SECRET_DIR=/path/to/existing-worktree/analytics/.secrets
+```
+
+The same resolved `METABASE_SECRET_DIR` is used by secret preparation, Compose,
+and Make. The directory and credential files are restricted to the current user
+and must remain outside Git. On a new installation, the app database password
+is generated only when Docker confirms that the fixed Metabase application
+volume does not exist. If Docker is unavailable or volume state cannot be
+checked, preparation fails and Compose is not run.
+
+An existing `graft-ai-metabase-app-pgdata` volume requires its matching
+`app_db_password`. If the selected directory lacks that file, setup stops
+without generating a replacement. Continue an existing installation by
+explicitly setting `METABASE_SECRET_DIR` to the existing directory containing
+that password. The prior default `analytics/.metabase-secrets/` remains a
+supported explicit path for the worktree that owns the existing credentials.
+Do not copy, regenerate, rotate, or guess the application password. If its
+location is unknown, stop and ask the owner to locate the matching credential;
+do not start Compose, remove the volume, or initialize another database.
+
+The Analytics `reader_password` is copied only if the Metabase copy is absent.
+If the source credential differs from the existing Metabase copy, preparation
+stops and leaves both unchanged. The owner must verify which Analytics
+credential is active and explicitly repair only the Metabase copy before
+retrying; never overwrite it automatically. This procedure does not change the
+Analytics credentials or grant additional database privileges.
 
 The Metabase image is pinned to `v0.61.2` and its verified multi-platform
 manifest digest. Its PostgreSQL application database has the separate
@@ -249,6 +277,14 @@ that a finding was correctly fixed. CodeRabbit billing-period review counts are
 not rolling quota consumption. A zero prepaid balance does not mean zero
 reviews available. The CodeRabbit rolling allowance remains `unknown` when the
 source reports it as unsupported.
+
+For CodeRabbit Credits, the displayed value and `observed_at` are the latest
+retained observation, which may be historical. `latest_collection_status` and
+`collection_observed_at` describe the latest collection attempt independently.
+For example, a previous value can remain visible beside a current blocked,
+failed, schema-error, or not-attempted status; that does not mean Credits were
+successfully collected in the current run. When no Credits observation exists,
+the Question still shows the latest collection state with a null value.
 
 Codex's 5-hour and weekly windows are separate and describe the local Codex App
 Server surface, not ChatGPT Web usage. The Questions include observation and

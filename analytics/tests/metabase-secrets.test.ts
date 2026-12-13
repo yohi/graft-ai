@@ -27,7 +27,9 @@ test("creates private Metabase secrets and preserves existing credentials", asyn
   });
 
   try {
-    const created = await prepareMetabaseSecrets(destination, source);
+    const created = await prepareMetabaseSecrets(destination, source, {
+      volumeExists: false,
+    });
     assert.equal(created.appDatabasePassword, "created");
     assert.equal(created.readerPassword, "created");
 
@@ -43,7 +45,9 @@ test("creates private Metabase secrets and preserves existing credentials", asyn
     assert.equal((await stat(appPasswordPath)).mode & 0o777, 0o600);
     assert.equal((await stat(readerPasswordPath)).mode & 0o777, 0o600);
 
-    const unchanged = await prepareMetabaseSecrets(destination, source);
+    const unchanged = await prepareMetabaseSecrets(destination, source, {
+      volumeExists: false,
+    });
     assert.equal(unchanged.appDatabasePassword, "existing");
     assert.equal(unchanged.readerPassword, "existing");
     assert.equal(await readFile(appPasswordPath, "utf8"), `${appPassword}\n`);
@@ -73,7 +77,9 @@ test("refuses symlinked Metabase secret directories and files", async () => {
   try {
     await symlink(source, linkedDirectory);
     await assert.rejects(
-      prepareMetabaseSecrets(linkedDirectory, source),
+      prepareMetabaseSecrets(linkedDirectory, source, {
+        volumeExists: false,
+      }),
       /refusing symlinked credential directory/,
     );
 
@@ -83,8 +89,70 @@ test("refuses symlinked Metabase secret directories and files", async () => {
       join(destination, "app_db_password"),
     );
     await assert.rejects(
-      prepareMetabaseSecrets(destination, source),
+      prepareMetabaseSecrets(destination, source, {
+        volumeExists: false,
+      }),
       /refusing non-regular credential path: app_db_password/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("does not generate an application password when the Metabase volume exists", async () => {
+  const { prepareMetabaseSecrets } = await import("../src/metabase-secrets.js");
+  const root = await mkdtemp(join(tmpdir(), "graft-ai-metabase-secrets-"));
+  const source = join(root, "analytics-secrets");
+  const destination = join(root, "shared-metabase-secrets");
+  await mkdir(source, { mode: 0o700 });
+  await writeFile(join(source, "reader_password"), "reader-test-secret\n", {
+    mode: 0o600,
+  });
+
+  try {
+    await assert.rejects(
+      prepareMetabaseSecrets(destination, source, { volumeExists: true }),
+      /existing Metabase volume requires its existing app_db_password/,
+    );
+    assert.equal(existsSync(join(destination, "app_db_password")), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects a stale Metabase reader copy without overwriting either credential", async () => {
+  const { prepareMetabaseSecrets } = await import("../src/metabase-secrets.js");
+  const root = await mkdtemp(join(tmpdir(), "graft-ai-metabase-secrets-"));
+  const source = join(root, "analytics-secrets");
+  const destination = join(root, "metabase-secrets");
+  await mkdir(source, { mode: 0o700 });
+  await mkdir(destination, { mode: 0o700 });
+  await writeFile(join(source, "reader_password"), "new-reader-secret\n", {
+    mode: 0o600,
+  });
+  await writeFile(
+    join(destination, "app_db_password"),
+    "existing-app-secret\n",
+    {
+      mode: 0o600,
+    },
+  );
+  await writeFile(join(destination, "reader_password"), "old-reader-secret\n", {
+    mode: 0o600,
+  });
+
+  try {
+    await assert.rejects(
+      prepareMetabaseSecrets(destination, source, { volumeExists: true }),
+      /reader_password differs; verify the Analytics credential and explicitly repair the Metabase copy/,
+    );
+    assert.equal(
+      await readFile(join(destination, "reader_password"), "utf8"),
+      "old-reader-secret\n",
+    );
+    assert.equal(
+      await readFile(join(destination, "app_db_password"), "utf8"),
+      "existing-app-secret\n",
     );
   } finally {
     await rm(root, { recursive: true, force: true });

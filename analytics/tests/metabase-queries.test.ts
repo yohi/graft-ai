@@ -88,4 +88,7 @@ test("subscription questions keep Codex windows and CodeRabbit metrics distinct"
     coderabbit,
     /source_id = 'coderabbit-credits'[\s\S]*?legacy_cli_credits/,
   );
+  assert.match(coderabbit, /latest_provider_collection_status/);
+  assert.match(coderabbit, /prepaid_credits[\s\S]*?WHERE NOT EXISTS/);
+  assert.match(coderabbit, /legacy_cli_credits[\s\S]*?WHERE NOT EXISTS/);
 });

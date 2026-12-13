@@ -58,7 +58,7 @@ services:
 
 secrets:
   metabase_app_db_password:
-    file: ./.metabase-secrets/app_db_password
+    file: ${METABASE_SECRET_DIR:-./.metabase-secrets}/app_db_password
 
 volumes:
   metabase-app-data:

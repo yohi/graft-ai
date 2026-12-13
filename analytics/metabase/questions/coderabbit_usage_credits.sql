@@ -99,6 +99,42 @@ metrics AS (
   FROM usage
   WHERE source_id = 'coderabbit-credits'
     AND observation_key = 'legacy_cli_credits'
+  UNION ALL
+  SELECT
+    'Prepaid credits remaining',
+    NULL::numeric,
+    'USD',
+    NULL::text,
+    NULL::timestamptz,
+    NULL::timestamptz,
+    NULL::timestamptz,
+    'coderabbit-credits'::text,
+    'prepaid_credits'::text,
+    NULL::jsonb
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM usage
+    WHERE source_id = 'coderabbit-credits'
+      AND observation_key = 'prepaid_credits'
+  )
+  UNION ALL
+  SELECT
+    'Legacy CLI credits',
+    NULL::numeric,
+    'unknown',
+    NULL::text,
+    NULL::timestamptz,
+    NULL::timestamptz,
+    NULL::timestamptz,
+    'coderabbit-credits'::text,
+    'legacy_cli_credits'::text,
+    NULL::jsonb
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM usage
+    WHERE source_id = 'coderabbit-credits'
+      AND observation_key = 'legacy_cli_credits'
+  )
 )
 SELECT
   metrics.metric,

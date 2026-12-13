@@ -20,10 +20,29 @@ export function getSecretDirectory(): string {
   return process.env["ANALYTICS_SECRET_DIR"] ?? defaultSecretDirectory;
 }
 
+function assertIsolatedTestTarget(): void {
+  if (process.env["ANALYTICS_TEST_DATABASE"] !== "1") return;
+  const host = process.env["ANALYTICS_DB_HOST"] ?? "127.0.0.1";
+  const port = process.env["ANALYTICS_DB_PORT"] ?? "55432";
+  const database = process.env["ANALYTICS_DB_NAME"] ?? "graft_analytics";
+  const secretDirectory = resolve(getSecretDirectory());
+  if (
+    host !== "127.0.0.1" ||
+    port !== "55433" ||
+    database !== "graft_analytics_test" ||
+    secretDirectory === defaultSecretDirectory
+  ) {
+    throw new Error(
+      "Analytics integration tests require the isolated test database at 127.0.0.1:55433/graft_analytics_test and separate credentials",
+    );
+  }
+}
+
 async function createPoolFor(
   user: string,
   passwordFile: string,
 ): Promise<Pool> {
+  assertIsolatedTestTarget();
   const password = (
     await readFile(resolve(getSecretDirectory(), passwordFile), "utf8")
   ).trim();
@@ -31,7 +50,7 @@ async function createPoolFor(
   return new Pool({
     host: process.env["ANALYTICS_DB_HOST"] ?? "127.0.0.1",
     port: Number(process.env["ANALYTICS_DB_PORT"] ?? "55432"),
-    database: "graft_analytics",
+    database: process.env["ANALYTICS_DB_NAME"] ?? "graft_analytics",
     user,
     password,
     max: 5,

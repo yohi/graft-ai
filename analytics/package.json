@@ -3,10 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "tsx --test tests/**/*.test.ts",
+    "test": "npm run test:unit",
+    "test:unit": "tsx --test tests/cli.test.ts tests/coderabbit-usage.test.ts tests/codex-app-server.test.ts tests/database.test.ts tests/github-cli.test.ts tests/github-client.test.ts tests/migrations.test.ts tests/review-parser.test.ts tests/secrets.test.ts",
+    "test:integration": "tsx --test tests/db.integration.test.ts tests/github-collector.integration.test.ts",
     "typecheck": "tsc --noEmit",
     "cli": "tsx src/cli.ts",
-    "secrets": "tsx src/secrets-cli.ts"
+    "secrets": "tsx src/secrets-cli.ts",
+    "fmt": "prettier --write \"src/**/*.ts\" \"tests/**/*.test.ts\" package.json package-lock.json",
+    "fmt:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.test.ts\" package.json package-lock.json"
   },
   "dependencies": {
     "pg": "^8.16.3"
@@ -14,6 +18,7 @@
   "devDependencies": {
     "@types/node": "^26.0.0",
     "@types/pg": "^8.15.5",
+    "prettier": "^3.10.2",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"
   }

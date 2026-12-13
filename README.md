@@ -107,7 +107,17 @@ make install
 make test
 ```
 
-Additional development commands are documented in the `Makefile` and package scripts under `workers/`.
+Analytics has its own clean install, unit tests, format check, and typecheck:
+
+```bash
+cd analytics
+npm ci
+npm run fmt:check
+npm run typecheck
+npm test
+```
+
+Additional development commands are documented in the `Makefile` and package scripts under `workers/` and `analytics/`.
 
 The optional, host-local Development Analytics collector uses a dedicated
 Docker Compose PostgreSQL instance. See [Development Analytics](docs/development-analytics.md)

@@ -36,7 +36,7 @@ test("follows a Link header with an unquoted next relation", async () => {
       headers:
         calls.length === 1
           ? {
-              Link: '<https://api.github.com/items?page=2>; rel=next, <https://api.github.com/items?page=1>; rel=prev',
+              Link: "<https://api.github.com/items?page=2>; rel=next, <https://api.github.com/items?page=1>; rel=prev",
             }
           : {},
     });

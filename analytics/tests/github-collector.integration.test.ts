@@ -89,99 +89,104 @@ test(
         },
       },
     };
-    const client = new GitHubClient("synthetic-token", async (input, init) => {
-      const url = new URL(String(input));
-      if (init?.method === "POST") {
-        const query = JSON.parse(String(init.body)) as { query: string };
-        if (query.query.includes("ReviewThreads")) {
-          graphqlRequests += 1;
-          return json({
-            data: {
-              repository: {
-                pullRequest: {
-                  reviewThreads: {
-                    nodes: [graphqlThread],
-                    pageInfo: { hasNextPage: false, endCursor: null },
-                  },
-                },
-              },
-            },
-          });
-        }
-        if (query.query.includes("ThreadComments")) {
-          const variables = JSON.parse(String(init.body)) as {
-            variables: { after: string | null };
-          };
-          const cursor = variables.variables.after;
-          commentPageCursors.push(cursor);
-          if (cursor === "comment-cursor-1") {
+    const client = new GitHubClient(
+      "synthetic-token",
+      async (input, init) => {
+        const url = new URL(String(input));
+        if (init?.method === "POST") {
+          const query = JSON.parse(String(init.body)) as { query: string };
+          if (query.query.includes("ReviewThreads")) {
+            graphqlRequests += 1;
             return json({
               data: {
-                node: {
-                  comments: {
-                    nodes: graphqlComments(600, 100),
-                    pageInfo: {
-                      hasNextPage: true,
-                      endCursor: "comment-cursor-2",
+                repository: {
+                  pullRequest: {
+                    reviewThreads: {
+                      nodes: [graphqlThread],
+                      pageInfo: { hasNextPage: false, endCursor: null },
                     },
                   },
                 },
               },
             });
           }
-          if (cursor === "comment-cursor-2") {
-            commentPageTwoRequests += 1;
-            if (commentPageTwoRequests <= 3)
-              return new Response("temporary GraphQL failure", {
-                status: 500,
-              });
-            return json({
-              data: {
-                node: {
-                  comments: {
-                    nodes: graphqlComments(700, 1),
-                    pageInfo: { hasNextPage: false, endCursor: null },
+          if (query.query.includes("ThreadComments")) {
+            const variables = JSON.parse(String(init.body)) as {
+              variables: { after: string | null };
+            };
+            const cursor = variables.variables.after;
+            commentPageCursors.push(cursor);
+            if (cursor === "comment-cursor-1") {
+              return json({
+                data: {
+                  node: {
+                    comments: {
+                      nodes: graphqlComments(600, 100),
+                      pageInfo: {
+                        hasNextPage: true,
+                        endCursor: "comment-cursor-2",
+                      },
+                    },
                   },
                 },
-              },
-            });
+              });
+            }
+            if (cursor === "comment-cursor-2") {
+              commentPageTwoRequests += 1;
+              if (commentPageTwoRequests <= 3)
+                return new Response("temporary GraphQL failure", {
+                  status: 500,
+                });
+              return json({
+                data: {
+                  node: {
+                    comments: {
+                      nodes: graphqlComments(700, 1),
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                  },
+                },
+              });
+            }
+            throw new Error(`unexpected comment cursor: ${cursor}`);
           }
-          throw new Error(`unexpected comment cursor: ${cursor}`);
+          throw new Error("unexpected GraphQL query");
         }
-        throw new Error("unexpected GraphQL query");
-      }
-      restRequests.set(
-        url.pathname,
-        (restRequests.get(url.pathname) ?? 0) + 1,
-      );
-      if (url.pathname === "/repos/analytics-fixture/github-collector") {
-        return json({
-          full_name: "analytics-fixture/github-collector",
-          node_id: "R_fixture",
-          created_at: "2026-12-01T00:00:00Z",
-          updated_at: "2026-12-13T00:00:00Z",
-        });
-      }
-      if (url.pathname.endsWith("/pulls/9")) {
-        return json({
-          number: 9,
-          node_id: "PR_fixture_9",
-          title: "Synthetic fixture PR",
-          state: "closed",
-          user: { login: "fixture-user" },
-          created_at: "2026-12-01T00:00:00Z",
-          updated_at: "2026-12-13T00:00:00Z",
-          closed_at: "2026-12-10T00:00:00Z",
-          base: { sha: "base-sha" },
-          head: { sha: "head-sha" },
-        });
-      }
-      if (url.pathname.endsWith("/pulls/9/reviews")) return json([review]);
-      if (url.pathname.endsWith("/pulls/9/comments")) return json([inline]);
-      if (url.pathname.endsWith("/issues/9/comments"))
-        return json([issueComment]);
-      throw new Error("unexpected REST endpoint");
-    }, 15_000, async () => {});
+        restRequests.set(
+          url.pathname,
+          (restRequests.get(url.pathname) ?? 0) + 1,
+        );
+        if (url.pathname === "/repos/analytics-fixture/github-collector") {
+          return json({
+            full_name: "analytics-fixture/github-collector",
+            node_id: "R_fixture",
+            created_at: "2026-12-01T00:00:00Z",
+            updated_at: "2026-12-13T00:00:00Z",
+          });
+        }
+        if (url.pathname.endsWith("/pulls/9")) {
+          return json({
+            number: 9,
+            node_id: "PR_fixture_9",
+            title: "Synthetic fixture PR",
+            state: "closed",
+            user: { login: "fixture-user" },
+            created_at: "2026-12-01T00:00:00Z",
+            updated_at: "2026-12-13T00:00:00Z",
+            closed_at: "2026-12-10T00:00:00Z",
+            base: { sha: "base-sha" },
+            head: { sha: "head-sha" },
+          });
+        }
+        if (url.pathname.endsWith("/pulls/9/reviews")) return json([review]);
+        if (url.pathname.endsWith("/pulls/9/comments")) return json([inline]);
+        if (url.pathname.endsWith("/issues/9/comments"))
+          return json([issueComment]);
+        throw new Error("unexpected REST endpoint");
+      },
+      15_000,
+      async () => {},
+    );
 
     const runIds: string[] = [];
     try {
@@ -207,14 +212,20 @@ test(
       );
       assert.equal(second.status, "succeeded");
       assert.equal(graphqlRequests, 2);
-      assert.equal(restRequests.get("/repos/analytics-fixture/github-collector"), 1);
+      assert.equal(
+        restRequests.get("/repos/analytics-fixture/github-collector"),
+        1,
+      );
       assert.equal(
         restRequests.get("/repos/analytics-fixture/github-collector/pulls/9"),
         1,
       );
       assert.equal(
         [...restRequests.entries()]
-          .filter(([path]) => path.includes("/pulls/9/") || path.includes("/issues/9/"))
+          .filter(
+            ([path]) =>
+              path.includes("/pulls/9/") || path.includes("/issues/9/"),
+          )
           .reduce((total, [, count]) => total + count, 0),
         3,
       );

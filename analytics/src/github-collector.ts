@@ -616,7 +616,7 @@ async function collectThreads(
                     outdated: thread.isOutdated,
                   });
                 }
-                });
+              });
               entry.records += 1;
             } catch (error) {
               entry.status = "partial";
@@ -884,11 +884,8 @@ export async function collectGitHubReviews(
   const incomplete = expectedRunEndpoints.some(
     (key) => coverage[key]?.status !== "complete",
   );
-  const status = targets.length === 0
-    ? "failed"
-    : incomplete
-    ? "partial"
-    : "succeeded";
+  const status =
+    targets.length === 0 ? "failed" : incomplete ? "partial" : "succeeded";
   await withTransaction(pool, (db) =>
     finishCollectionRun(db, runId!, {
       status,

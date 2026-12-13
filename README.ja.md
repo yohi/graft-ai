@@ -109,6 +109,18 @@ make test
 
 その他の development command は `Makefile` と `workers/` 配下の package scripts を参照してください。
 
+Analytics の clean install、unit test、format check、typecheck は次のとおりです。
+
+```bash
+cd analytics
+npm ci
+npm run fmt:check
+npm run typecheck
+npm test
+```
+
+Analytics の追加 command は `analytics/` 配下の package scripts を参照してください。
+
 任意の host-local Development Analytics collector は、専用の Docker Compose PostgreSQL を使います。setup、collection、analysis、停止方法は [Development Analytics](docs/development-analytics.md) を参照してください。
 
 ## License

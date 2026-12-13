@@ -8,6 +8,7 @@ OTel, and Provider Metrics paths.
 
 - Docker Compose
 - Node.js and npm
+- PostgreSQL integration tests require Docker Compose and use a separate test database
 - GitHub CLI authenticated to `github.com` for the configured account
 - `GH_CLI_PATH` set to the GitHub CLI's absolute path if it is not installed at
   `/usr/bin/gh`
@@ -58,13 +59,38 @@ billing-period usage, supported subscription credits, and their availability
 status; it does not infer a review allowance when the API reports that field as
 unsupported.
 
-## Tests and shutdown
+## Clean install and tests
 
 ```bash
-make analytics-test
+npm --prefix analytics ci
+cd analytics
+npm run fmt:check
+npm run typecheck
+npm test
+cd ..
+```
+
+The default `npm test` command runs PostgreSQL-free unit tests. Integration tests
+are opt-in and always target a separate Compose project, port, named volume, and
+credential directory:
+
+```bash
+make analytics-test-integration
+```
+
+The test stack uses project `graft-ai-analytics-test`, port `55433`, volume
+`graft-ai-analytics-test-pgdata`, and generated credentials under the ignored
+`analytics/.secrets-test/` directory. Its test guard rejects the regular
+Analytics database target before reading a credential or opening a connection.
+
+## Shutdown
+
+```bash
+make analytics-test-down
 make analytics-down
 ```
 
-`analytics-test` applies migrations and runs unit and PostgreSQL integration
-tests. `analytics-down` stops PostgreSQL without deleting the named volume.
-Do not remove the volume unless its data is intentionally being discarded.
+`analytics-test-down` and `analytics-down` stop their respective PostgreSQL
+containers without deleting either named volume. Stopping the test stack
+preserves its test data; do not remove either volume unless its data is
+intentionally being discarded.

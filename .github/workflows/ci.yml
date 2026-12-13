@@ -19,7 +19,24 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: workers/package-lock.json
+          cache-dependency-path: |
+            workers/package-lock.json
+            analytics/package-lock.json
+
+      - name: Install Analytics dependencies
+        working-directory: analytics
+        run: npm ci --ignore-scripts
+
+      - name: Check Analytics formatting
+        working-directory: analytics
+        run: npm run fmt:check
+
+      - name: Type check Analytics
+        working-directory: analytics
+        run: npm run typecheck
+
+      - name: Test Analytics with isolated PostgreSQL
+        run: make analytics-test-integration
 
       - name: Install Worker dependencies
         working-directory: workers
@@ -43,7 +60,7 @@ jobs:
       - name: Validate dedicated OTel Worker configuration
         run: make otel-worker-validate
 
-      - name: Run repository tests
+      - name: Run repository and Analytics unit tests
         run: make test
 
       - name: Check formatting

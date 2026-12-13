@@ -24,6 +24,7 @@ test("renders an hourly user timer that remains disabled after installation", as
     new URL("../scripts/analytics-scheduler.mjs", import.meta.url),
     "utf8",
   );
+  assert.match(installer, /execFileSync\("\/usr\/bin\/systemctl"/);
   assert.match(installer, /daemon-reload/);
   assert.doesNotMatch(installer, /systemctl.*enable/);
 });

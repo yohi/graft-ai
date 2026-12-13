@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   applyMetabaseSetup,
@@ -187,6 +188,31 @@ test("diagnoses malformed list response shapes without exposing response values"
     assert.doesNotMatch(error.message, /must-not-be-printed/);
     return true;
   });
+});
+
+test("sorts malformed response keys using a fixed English locale", async () => {
+  const response = { Zebra: true, alpha: true, beta: true };
+  const api = new MetabaseApi({
+    baseUrl: "http://metabase.test",
+    apiKey: "test",
+    fetcher: async () => Response.json(response),
+  });
+  const source = await readFile(
+    new URL("../src/metabase-api.ts", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(source, /\.localeCompare\(right, "en"\)/);
+  await assert.rejects(api.list("/api/database"), /keys: alpha, beta, Zebra/);
+});
+
+test("normalizes trailing slashes without a backtracking-prone regular expression", async () => {
+  const source = await readFile(
+    new URL("../src/metabase-api.ts", import.meta.url),
+    "utf8",
+  );
+
+  assert.equal(source.includes("replace(/\\/+$/,"), false);
 });
 
 test("unwraps a complete Metabase data/total list response and rejects partial pages", async () => {

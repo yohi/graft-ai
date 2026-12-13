@@ -32,7 +32,11 @@ export class MetabaseApi {
   private readonly fetcher: typeof fetch;
 
   constructor(options: MetabaseApiOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    let baseUrl = options.baseUrl;
+    while (baseUrl.endsWith("/")) {
+      baseUrl = baseUrl.slice(0, -1);
+    }
+    this.baseUrl = baseUrl;
     this.apiKey = options.apiKey;
     this.fetcher = options.fetcher ?? fetch;
   }
@@ -96,7 +100,9 @@ export class MetabaseApi {
     if (!Array.isArray(value)) {
       const keys =
         typeof responseValue === "object" && responseValue !== null
-          ? Object.keys(responseValue).sort().join(", ")
+          ? Object.keys(responseValue)
+              .sort((left, right) => left.localeCompare(right, "en"))
+              .join(", ")
           : typeof responseValue;
       throw new Error(
         `Metabase returned an invalid ${path} response (keys: ${keys})`,

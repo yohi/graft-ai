@@ -57,7 +57,9 @@ async function install(repositoryDirectory, pathValue) {
       mode: 0o600,
     },
   );
-  execFileSync("systemctl", ["--user", "daemon-reload"], { stdio: "inherit" });
+  execFileSync("/usr/bin/systemctl", ["--user", "daemon-reload"], {
+    stdio: "inherit",
+  });
   console.log("Installed user units. The timer remains disabled.");
 }
 

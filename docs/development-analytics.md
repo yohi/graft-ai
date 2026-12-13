@@ -9,6 +9,8 @@ OTel, and Provider Metrics paths.
 - Docker Compose
 - Node.js and npm
 - GitHub CLI authenticated to `github.com` for the configured account
+- `GH_CLI_PATH` set to the GitHub CLI's absolute path if it is not installed at
+  `/usr/bin/gh`
 - A local CodeRabbit User Key file at `~/.config/coderabbit/api-key` to collect
   CodeRabbit usage and credits (optional)
 - Codex CLI authenticated for `codex app-server` (optional)

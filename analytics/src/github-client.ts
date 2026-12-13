@@ -50,6 +50,28 @@ const API_ORIGIN = "https://api.github.com";
 const MAX_ATTEMPTS = 3;
 const MAX_RETRY_WAIT_MS = 2_000;
 
+function nextPageUrl(linkHeader: string | null): string | null {
+  if (!linkHeader) return null;
+  let cursor = 0;
+  while (cursor < linkHeader.length) {
+    const opening = linkHeader.indexOf("<", cursor);
+    if (opening < 0) return null;
+    const closing = linkHeader.indexOf(">", opening + 1);
+    if (closing < 0) return null;
+    const separator = linkHeader.indexOf(",", closing + 1);
+    const parameters = linkHeader
+      .slice(closing + 1, separator < 0 ? linkHeader.length : separator)
+      .split(";")
+      .map((parameter) => parameter.trim().toLowerCase());
+    if (parameters.includes('rel="next"') || parameters.includes("rel=next")) {
+      return linkHeader.slice(opening + 1, closing);
+    }
+    if (separator < 0) return null;
+    cursor = separator + 1;
+  }
+  return null;
+}
+
 export class GitHubClient {
   constructor(
     private readonly token: string,
@@ -193,9 +215,7 @@ export class GitHubClient {
       if (!Array.isArray(page)) throw new GitHubApiError("schema");
       items.push(...(page as T[]));
       pagesFetched += 1;
-      const next = response.headers
-        .get("link")
-        ?.match(/<([^>]+)>\s*;\s*rel="next"/i)?.[1];
+      const next = nextPageUrl(response.headers.get("link"));
       currentUrl = next ? this.resolveUrl(next).toString() : "";
       await options.onPage?.(pageUrl.toString(), page, currentUrl || null);
     }

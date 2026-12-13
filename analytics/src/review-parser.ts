@@ -147,7 +147,7 @@ export function parseReviewComment(
   else if (isCodeRabbit && source === "inline" && structuredFinding)
     kind = "inline_finding";
   else if (isCodeRabbit) kind = "unknown";
-  else kind = source === "inline" ? "discussion" : "discussion";
+  else kind = "discussion";
 
   const lineValue = value["line"] ?? value["originalLine"];
   const line =

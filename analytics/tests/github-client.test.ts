@@ -27,6 +27,28 @@ test("follows REST Link pagination and reports a finite checkpoint", async () =>
   assert.equal(calls.length, 2);
 });
 
+test("follows a Link header with an unquoted next relation", async () => {
+  const calls: string[] = [];
+  const client = new GitHubClient("synthetic-token", async (input) => {
+    const url = String(input);
+    calls.push(url);
+    return new Response(JSON.stringify([]), {
+      headers:
+        calls.length === 1
+          ? {
+              Link: '<https://api.github.com/items?page=2>; rel=next, <https://api.github.com/items?page=1>; rel=prev',
+            }
+          : {},
+    });
+  });
+
+  const result = await client.paginate("https://api.github.com/items?page=1");
+
+  assert.equal(result.complete, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1], "https://api.github.com/items?page=2");
+});
+
 test("returns a resume URL when the endpoint page limit is reached", async () => {
   const client = new GitHubClient("synthetic-token", async (input) => {
     const page = new URL(String(input)).searchParams.get("page");

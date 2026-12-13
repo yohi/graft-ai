@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { isAbsolute } from "node:path";
 import type { Pool } from "pg";
 import { GitHubApiError, GitHubClient } from "./github-client.js";
 import {
@@ -76,10 +77,13 @@ function errorKind(error: unknown): string {
   return error instanceof GitHubApiError ? error.kind : "internal";
 }
 
-export function readGitHubToken(): string {
+export function readGitHubToken(
+  executablePath = process.env.GH_CLI_PATH ?? "/usr/bin/gh",
+): string {
   try {
+    if (!isAbsolute(executablePath)) throw new Error("invalid GitHub CLI path");
     const token = execFileSync(
-      "gh",
+      executablePath,
       ["auth", "token", "--hostname", "github.com"],
       {
         encoding: "utf8",

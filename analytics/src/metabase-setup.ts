@@ -217,7 +217,7 @@ export function dashboardManagedDescription(entityId: string): string {
   return `${DASHBOARD_MARKER_PREFIX}${entityId}`;
 }
 
-export async function readMetabaseQuestionSql(
+export function readMetabaseQuestionSql(
   card: MetabaseCardPlan,
 ): Promise<string> {
   return readFile(card.sql, "utf8");

@@ -49,20 +49,11 @@ try {
     }
   } else {
     const { plan } = await loadMetabaseSetupPlan(api);
-    if (command === "status") {
-      for (const card of plan.cards) {
-        console.log(`question/${card.name}: ${card.action}`);
-      }
-      for (const dashboard of plan.dashboards) {
-        console.log(`dashboard/${dashboard.name}: ${dashboard.action}`);
-      }
-    } else {
-      for (const card of plan.cards) {
-        console.log(`question/${card.name}: ${card.action}`);
-      }
-      for (const dashboard of plan.dashboards) {
-        console.log(`dashboard/${dashboard.name}: ${dashboard.action}`);
-      }
+    for (const card of plan.cards) {
+      console.log(`question/${card.name}: ${card.action}`);
+    }
+    for (const dashboard of plan.dashboards) {
+      console.log(`dashboard/${dashboard.name}: ${dashboard.action}`);
     }
   }
 } catch (error) {

@@ -14,7 +14,11 @@ const testComposeFile = fileURLToPath(
   new URL("../docker-compose.test.yaml", import.meta.url),
 );
 const dataDirectory = "/var/lib/postgresql/data";
-const adminCredentialPath = "/run/secrets/analytics_admin_password";
+
+interface AdminCredentialIdentity {
+  secretName: string;
+  containerPath: string;
+}
 
 interface ComposeService {
   image?: string;
@@ -113,6 +117,20 @@ export function resolveAnalyticsComposeFile(
   );
 }
 
+export function analyticsAdminCredentialIdentity(
+  testDatabase: boolean,
+): AdminCredentialIdentity {
+  return testDatabase
+    ? {
+        secretName: "analytics_test_admin_password",
+        containerPath: "/run/secrets/analytics_test_admin_password",
+      }
+    : {
+        secretName: "analytics_admin_password",
+        containerPath: "/run/secrets/analytics_admin_password",
+      };
+}
+
 async function readContainerIdentity(
   composeFile: string,
   service: string,
@@ -141,10 +159,12 @@ export async function verifyAnalyticsDatabaseIdentity(
   try {
     const context = await docker(["context", "show"]);
     if (!context) throw new Error("Docker context is unavailable");
+    const testDatabase = process.env["ANALYTICS_TEST_DATABASE"] === "1";
     const composeFile = resolveAnalyticsComposeFile(
-      process.env["ANALYTICS_TEST_DATABASE"] === "1",
+      testDatabase,
       process.env["ANALYTICS_COMPOSE_FILE"],
     );
+    const adminCredential = analyticsAdminCredentialIdentity(testDatabase);
     const config = JSON.parse(
       await docker([
         "compose",
@@ -165,7 +185,7 @@ export async function verifyAnalyticsDatabaseIdentity(
     const volumeName = volume
       ? config.volumes?.[volume.source]?.name
       : undefined;
-    const credential = config.secrets?.["analytics_admin_password"]?.file;
+    const credential = config.secrets?.[adminCredential.secretName]?.file;
     if (
       !project ||
       !service?.image ||
@@ -210,7 +230,7 @@ export async function verifyAnalyticsDatabaseIdentity(
       ({ Destination }) => Destination === dataDirectory,
     );
     const secretMount = container.Mounts?.find(
-      ({ Destination }) => Destination === adminCredentialPath,
+      ({ Destination }) => Destination === adminCredential.containerPath,
     );
     const bindings = container.HostConfig?.PortBindings?.["5432/tcp"] ?? [];
     const binding = bindings[0];

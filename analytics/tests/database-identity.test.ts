@@ -22,6 +22,11 @@ type ComposeFileResolver = (
   configuredComposeFile?: string,
 ) => string;
 
+type AdminCredentialIdentity = {
+  secretName: string;
+  containerPath: string;
+};
+
 const productionIdentity: ComposeIdentity = {
   composeFile: "docker-compose.yaml",
   project: "graft-ai-analytics",
@@ -81,6 +86,22 @@ function resolveComposeFile(
   return (resolver as ComposeFileResolver)(testDatabase, configuredComposeFile);
 }
 
+function resolveAdminCredential(
+  testDatabase: boolean,
+): AdminCredentialIdentity {
+  const resolver = (databaseIdentity as Record<string, unknown>)[
+    "analyticsAdminCredentialIdentity"
+  ];
+  assert.equal(
+    typeof resolver,
+    "function",
+    "admin credential identity resolver must be exported",
+  );
+  return (resolver as (testDatabase: boolean) => AdminCredentialIdentity)(
+    testDatabase,
+  );
+}
+
 function changed(
   identity: ComposeIdentity,
   key: keyof ComposeIdentity,
@@ -111,6 +132,20 @@ test("preserves an explicitly configured Compose file", () => {
     resolveComposeFile(true, configuredComposeFile),
     configuredComposeFile,
   );
+});
+
+test("selects the test admin credential secret and mount path", () => {
+  assert.deepEqual(resolveAdminCredential(true), {
+    secretName: "analytics_test_admin_password",
+    containerPath: "/run/secrets/analytics_test_admin_password",
+  });
+});
+
+test("selects the production admin credential secret and mount path", () => {
+  assert.deepEqual(resolveAdminCredential(false), {
+    secretName: "analytics_admin_password",
+    containerPath: "/run/secrets/analytics_admin_password",
+  });
 });
 
 test("accepts the canonical Analytics production Compose identity", () => {

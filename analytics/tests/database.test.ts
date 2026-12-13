@@ -17,8 +17,7 @@ test("rejects an Analytics test run without an explicit isolated database target
     delete process.env["ANALYTICS_DB_HOST"];
     delete process.env["ANALYTICS_DB_PORT"];
     delete process.env["ANALYTICS_DB_NAME"];
-    process.env["ANALYTICS_SECRET_DIR"] =
-      "/tmp/opencode/analytics-test-no-credentials";
+    process.env["ANALYTICS_SECRET_DIR"] = ".analytics-test-no-credentials";
 
     await assert.rejects(createPool("reader"), /isolated test database/);
   } finally {
@@ -67,7 +66,7 @@ test("rejects the live Analytics database target before reading its credentials"
     process.env["ANALYTICS_DB_PORT"] = "55432";
     process.env["ANALYTICS_DB_NAME"] = "graft_analytics";
     process.env["ANALYTICS_SECRET_DIR"] =
-      "/tmp/opencode/analytics-live-guard-no-credentials";
+      ".analytics-live-guard-no-credentials";
 
     await assert.rejects(createPool("reader"), /isolated test database/);
   } finally {

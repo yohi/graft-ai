@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -45,5 +54,29 @@ test("preserves already-existing secrets when setup is repeated", async () => {
     );
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("refuses a symlinked credentials directory without touching its target", async () => {
+  const workspace = await mkdtemp(
+    join(tmpdir(), "graft-ai-analytics-secrets-link-"),
+  );
+  const target = join(workspace, "existing-credentials");
+  const alias = join(workspace, "test-credentials");
+  try {
+    await mkdir(target, { mode: 0o755 });
+    await writeFile(join(target, "admin_password"), "existing\n", {
+      mode: 0o644,
+    });
+    await symlink(target, alias, "dir");
+
+    await assert.rejects(
+      ensureSecrets(alias),
+      /refusing symlinked credential directory/,
+    );
+    assert.equal((await stat(target)).mode & 0o777, 0o755);
+    assert.deepEqual(await readdir(target), ["admin_password"]);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
   }
 });

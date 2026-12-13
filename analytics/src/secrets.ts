@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, open, lstat, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const SECRET_FILES = [
   "admin_password",
@@ -14,12 +14,17 @@ export type SecretFileStatus = "created" | "existing";
 export async function ensureSecrets(
   directory: string,
 ): Promise<SecretFileStatus[]> {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700);
+  const secretsDirectory = resolve(directory);
+  await mkdir(secretsDirectory, { recursive: true, mode: 0o700 });
+  const directoryInfo = await lstat(secretsDirectory);
+  if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
+    throw new Error("refusing symlinked credential directory");
+  }
+  await chmod(secretsDirectory, 0o700);
   const statuses: SecretFileStatus[] = [];
 
   for (const name of SECRET_FILES) {
-    const path = join(directory, name);
+    const path = join(secretsDirectory, name);
     try {
       const info = await lstat(path);
       if (info.isSymbolicLink() || !info.isFile()) {

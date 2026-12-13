@@ -10,6 +10,9 @@ const execFileAsync = promisify(execFile);
 const defaultComposeFile = fileURLToPath(
   new URL("../docker-compose.yaml", import.meta.url),
 );
+const testComposeFile = fileURLToPath(
+  new URL("../docker-compose.test.yaml", import.meta.url),
+);
 const dataDirectory = "/var/lib/postgresql/data";
 const adminCredentialPath = "/run/secrets/analytics_admin_password";
 
@@ -79,31 +82,24 @@ async function docker(args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-function failClosedTestCompose(
+export function assertAnalyticsComposeConfiguration(
   composeFile: string,
   project: string,
   volumeName: string,
+  networkName: string,
 ): void {
-  if (process.env["ANALYTICS_TEST_DATABASE"] !== "1") {
-    if (
-      resolve(composeFile) !== resolve(defaultComposeFile) ||
-      project !== "graft-ai-analytics" ||
-      volumeName !== ANALYTICS_VOLUME_NAME
-    ) {
-      throw new Error("unexpected Analytics Compose configuration");
-    }
-    return;
-  }
-  if (
-    resolve(composeFile) === resolve(defaultComposeFile) ||
-    project === "graft-ai-analytics" ||
-    project === "graft-ai-analytics-test" ||
-    volumeName === ANALYTICS_VOLUME_NAME ||
-    volumeName === "graft-ai-analytics-test-pgdata"
-  ) {
-    throw new Error(
-      "isolated tests must use a separate Compose file and volume",
-    );
+  const isTestDatabase = process.env["ANALYTICS_TEST_DATABASE"] === "1";
+  const matchesExpectedIdentity = isTestDatabase
+    ? resolve(composeFile) === resolve(testComposeFile) &&
+      project === "graft-ai-analytics-test" &&
+      volumeName === "graft-ai-analytics-test-pgdata" &&
+      networkName === "graft-ai-analytics-test-internal"
+    : resolve(composeFile) === resolve(defaultComposeFile) &&
+      project === "graft-ai-analytics" &&
+      volumeName === ANALYTICS_VOLUME_NAME &&
+      networkName === "graft-ai-analytics-internal";
+  if (!matchesExpectedIdentity) {
+    throw new Error("unexpected Analytics Compose configuration");
   }
 }
 
@@ -170,7 +166,20 @@ export async function verifyAnalyticsDatabaseIdentity(
     ) {
       throw new Error("Analytics Compose identity is incomplete");
     }
-    failClosedTestCompose(composeFile, project, volumeName);
+    const configuredNetworks = Array.isArray(service.networks)
+      ? service.networks
+      : Object.keys(service.networks ?? {});
+    const expectedNetwork =
+      configuredNetworks.length === 1
+        ? (config.networks?.[configuredNetworks[0]!]?.name ??
+          `${project}_${configuredNetworks[0]}`)
+        : "";
+    assertAnalyticsComposeConfiguration(
+      composeFile,
+      project,
+      volumeName,
+      expectedNetwork,
+    );
 
     const [result, container] = await Promise.all([
       client.query<DatabaseServerIdentity>(
@@ -182,9 +191,6 @@ export async function verifyAnalyticsDatabaseIdentity(
     if (!server) throw new Error("database identity query returned no row");
     const expectedConfig = resolve(composeFile);
     const labels = container.Config?.Labels ?? {};
-    const configuredNetworks = Array.isArray(service.networks)
-      ? service.networks
-      : Object.keys(service.networks ?? {});
     const actualNetworks = container.NetworkSettings?.Networks ?? {};
     const networkName = configuredNetworks
       .map((name) => config.networks?.[name]?.name ?? `${project}_${name}`)
@@ -197,12 +203,6 @@ export async function verifyAnalyticsDatabaseIdentity(
     );
     const bindings = container.HostConfig?.PortBindings?.["5432/tcp"] ?? [];
     const binding = bindings[0];
-    const expectedNetwork =
-      configuredNetworks.length === 1
-        ? (config.networks?.[configuredNetworks[0]!]?.name ??
-          `${project}_${configuredNetworks[0]}`)
-        : undefined;
-    const testDatabase = process.env["ANALYTICS_TEST_DATABASE"] === "1";
     if (
       labels["com.docker.compose.project"] !== project ||
       labels["com.docker.compose.service"] !== "postgres" ||
@@ -217,13 +217,6 @@ export async function verifyAnalyticsDatabaseIdentity(
       bindings.length !== 1 ||
       binding?.HostIp !== "127.0.0.1" ||
       binding.HostPort !== (process.env["ANALYTICS_DB_PORT"] ?? "55432") ||
-      !expectedNetwork ||
-      (!testDatabase && expectedNetwork !== "graft-ai-analytics-internal") ||
-      (testDatabase &&
-        [
-          "graft-ai-analytics-internal",
-          "graft-ai-analytics-test-internal",
-        ].includes(expectedNetwork)) ||
       networkName !== expectedNetwork ||
       !dataMount ||
       dataMount.Type !== "volume" ||

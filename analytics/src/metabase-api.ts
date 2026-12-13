@@ -32,11 +32,38 @@ export class MetabaseApi {
   private readonly fetcher: typeof fetch;
 
   constructor(options: MetabaseApiOptions) {
-    let baseUrl = options.baseUrl;
-    while (baseUrl.endsWith("/")) {
-      baseUrl = baseUrl.slice(0, -1);
+    let parsed: URL;
+    const urlParts = /^(https?):\/\/([^/?#]+)(?:\/[^?#]*)?$/i.exec(
+      options.baseUrl,
+    );
+    try {
+      if (!urlParts || options.baseUrl.trim() !== options.baseUrl) {
+        throw new Error("invalid URL");
+      }
+      parsed = new URL(options.baseUrl);
+    } catch {
+      throw new Error(
+        "METABASE_URL must be an HTTP(S) URL on an allowed loopback address",
+      );
     }
-    this.baseUrl = baseUrl;
+    if (
+      !["http:", "https:"].includes(parsed.protocol) ||
+      !["127.0.0.1", "[::1]"].includes(parsed.hostname) ||
+      !/^(?:127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(urlParts[2]!) ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.search !== "" ||
+      parsed.hash !== ""
+    ) {
+      throw new Error(
+        "METABASE_URL must be an HTTP(S) URL on an allowed loopback address",
+      );
+    }
+    let normalizedUrl = parsed.href;
+    while (normalizedUrl.endsWith("/")) {
+      normalizedUrl = normalizedUrl.slice(0, -1);
+    }
+    this.baseUrl = normalizedUrl;
     this.apiKey = options.apiKey;
     this.fetcher = options.fetcher ?? fetch;
   }
@@ -54,6 +81,7 @@ export class MetabaseApi {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(15_000),
+      redirect: "error",
     });
     if (!response.ok) {
       throw new Error(
@@ -72,6 +100,7 @@ export class MetabaseApi {
     const response = await this.fetcher(`${this.baseUrl}${path}`, {
       headers: { "X-API-Key": this.apiKey },
       signal: AbortSignal.timeout(15_000),
+      redirect: "error",
     });
     if (!response.ok) {
       throw new Error(`Metabase API GET ${path} failed (${response.status})`);

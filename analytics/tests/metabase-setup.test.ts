@@ -228,9 +228,21 @@ test("builds Field Filter SQL metadata from its declared table alias and field",
   );
   const tags = payload.dataset_query.native["template-tags"] as Record<
     string,
-    { dimension: unknown[] }
+    { dimension: unknown[]; alias?: string }
   >;
   assert.deepEqual(tags.repository_filter?.dimension, ["field", 101]);
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(tags).map(([name, tag]) => [name, tag.alias]),
+    ),
+    {
+      repository_filter: "repository.name",
+      pull_request_filter: "pull_request.number",
+      severity_filter: "candidate.severity",
+      category_filter: "candidate.category",
+      effort_filter: "candidate.effort",
+    },
+  );
 });
 
 test("rejects unresolved SQL Field Filter targets before creating API payloads", async () => {

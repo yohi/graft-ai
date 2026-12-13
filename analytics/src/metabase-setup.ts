@@ -126,6 +126,7 @@ export type NativeQuestionPayload = {
           "display-name": string;
           type: "dimension";
           dimension: ["field", number];
+          alias: string;
           "widget-type": "category" | "number";
         }
       >;
@@ -246,6 +247,7 @@ export async function buildNativeQuestionPayload(
       "display-name": parameter.name.replaceAll("_", " "),
       type: "dimension",
       dimension: ["field", fieldId],
+      alias: parameter.field,
       "widget-type": parameterType,
     };
     parameters.push({

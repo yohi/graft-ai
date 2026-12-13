@@ -54,6 +54,20 @@ make analytics-migrate
 migration, collector, and read-only reader roles. Migrations can be repeated
 safely.
 
+Before role setup can change database state, it verifies the connected database
+against the selected Compose service, project, PostgreSQL image, loopback-only
+port binding, named data volume, and mounted admin credential source. Existing
+role credentials are checked with separate fresh connections: the configured
+password must connect, and a random incorrect password must be rejected with
+PostgreSQL SQLSTATE `28P01`. A trust rule or any other inconclusive connection
+failure stops setup. This check does not retry or log either password.
+
+PostgreSQL may record one expected failed-password authentication per role
+checked (the admin role on every setup, and the three Analytics roles when
+reusing an existing database). These entries are produced by the deliberate
+negative control; repeated failures beyond that bounded preflight should be
+investigated.
+
 ## Collect and analyze
 
 ```bash
@@ -147,6 +161,9 @@ and Make. On a new local installation, the application password is generated
 only when Docker confirms the fixed Metabase application volume does not exist.
 If that volume exists but the selected directory lacks its password, setup
 stops without generating a replacement.
+When reusing that volume, Compose waits for Metabase's health check against its
+application database; a rejected application credential leaves startup
+unhealthy, and does not trigger credential replacement.
 
 The Analytics `reader_password` is copied only if the Metabase copy is absent.
 If the source credential differs from the existing Metabase copy, preparation

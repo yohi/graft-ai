@@ -1,7 +1,17 @@
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { Pool } from "pg";
-import { getSecretDirectory } from "./database.js";
+import type { Pool, PoolClient } from "pg";
+import {
+  createAdminPool,
+  createPool,
+  getSecretDirectory,
+  type DatabaseRole,
+} from "./database.js";
+import {
+  verifyAnalyticsDatabaseIdentity,
+  type AnalyticsDatabaseIdentity,
+} from "./database-identity.js";
 
 const roles = [
   ["analytics_migrator", "migration_password"],
@@ -9,10 +19,156 @@ const roles = [
   ["analytics_reader", "reader_password"],
 ] as const;
 
-export async function bootstrapRoles(pool: Pool): Promise<void> {
+function errorCode(error: unknown): string | undefined {
+  return typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
+async function assertPasswordAuthentication(
+  createConnectionPool: (password?: string) => Promise<Pool>,
+): Promise<void> {
+  const password = randomBytes(32).toString("hex");
+  const negativePool = await createConnectionPool(password);
+  let accepted = false;
+  try {
+    try {
+      const client = await negativePool.connect();
+      client.release();
+      accepted = true;
+    } catch (error) {
+      if (errorCode(error) === "28P01") return;
+      throw new Error(
+        "PostgreSQL password authentication could not be verified",
+      );
+    }
+  } finally {
+    await negativePool.end();
+  }
+  if (accepted) {
+    throw new Error("PostgreSQL accepted an invalid password");
+  }
+}
+
+async function authenticateExistingRole(
+  role: DatabaseRole,
+  expectedIdentity?: AnalyticsDatabaseIdentity,
+): Promise<void> {
+  const rolePool = await createPool(role);
+  try {
+    const client = await rolePool.connect();
+    try {
+      const result = await client.query<{
+        database: string;
+        user: string;
+        address: string | null;
+        port: number | null;
+      }>(
+        "SELECT current_database() AS database, current_user AS user, host(inet_server_addr()) AS address, inet_server_port() AS port",
+      );
+      const identity = result.rows[0];
+      if (
+        !identity ||
+        identity.database !== expectedIdentity?.database ||
+        identity.user !== `analytics_${role}` ||
+        identity.address !== expectedIdentity?.address ||
+        identity.port !== expectedIdentity?.port
+      ) {
+        throw new Error("database identity mismatch");
+      }
+    } finally {
+      client.release();
+    }
+  } catch {
+    throw new Error(`Analytics ${role} credential could not be verified`);
+  } finally {
+    await rolePool.end();
+  }
+  await assertPasswordAuthentication((password) => createPool(role, password));
+}
+
+async function authenticateAdminPassword(
+  expectedIdentity: AnalyticsDatabaseIdentity | undefined,
+): Promise<void> {
+  if (!expectedIdentity) {
+    throw new Error("Analytics admin database identity could not be verified");
+  }
+  const adminPool = await createAdminPool();
+  try {
+    const client = await adminPool.connect();
+    try {
+      const result = await client.query<{
+        database: string;
+        user: string;
+        address: string | null;
+        port: number | null;
+      }>(
+        "SELECT current_database() AS database, current_user AS user, host(inet_server_addr()) AS address, inet_server_port() AS port",
+      );
+      const identity = result.rows[0];
+      if (
+        !identity ||
+        identity.database !== expectedIdentity.database ||
+        identity.user !== "graft_admin" ||
+        identity.address !== expectedIdentity.address ||
+        identity.port !== expectedIdentity.port
+      ) {
+        throw new Error("database identity mismatch");
+      }
+    } finally {
+      client.release();
+    }
+  } catch {
+    throw new Error("Analytics admin credential could not be verified");
+  } finally {
+    await adminPool.end();
+  }
+  await assertPasswordAuthentication((password) => createAdminPool(password));
+}
+
+export async function bootstrapRoles(
+  pool: Pool,
+  verifyRole: (
+    role: DatabaseRole,
+    identity?: AnalyticsDatabaseIdentity,
+  ) => Promise<void> = authenticateExistingRole,
+  verifyIdentity: (
+    client: PoolClient,
+  ) => Promise<
+    AnalyticsDatabaseIdentity | undefined
+  > = verifyAnalyticsDatabaseIdentity,
+  verifyAdminPassword: (
+    identity: AnalyticsDatabaseIdentity | undefined,
+  ) => Promise<void> = authenticateAdminPassword,
+): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const identity = await verifyIdentity(client);
+    await verifyAdminPassword(identity);
+    const existingRoles = await client.query<{ rolname: string }>(
+      "SELECT rolname FROM pg_roles WHERE rolname = ANY($1::text[])",
+      [roles.map(([role]) => role)],
+    );
+    if (
+      existingRoles.rowCount !== 0 &&
+      existingRoles.rowCount !== roles.length
+    ) {
+      throw new Error(
+        "existing Analytics database has an incomplete role set; refusing bootstrap",
+      );
+    }
+    if (existingRoles.rowCount === roles.length) {
+      for (const [role] of roles) {
+        await verifyRole(
+          role.slice("analytics_".length) as DatabaseRole,
+          identity,
+        );
+      }
+    }
     for (const [role, passwordFile] of roles) {
       const password = (
         await readFile(resolve(getSecretDirectory(), passwordFile), "utf8")
@@ -28,11 +184,9 @@ export async function bootstrapRoles(pool: Pool): Promise<void> {
       );
       const statement = ddl.rows[0]?.statement;
       if (!statement) throw new Error("Could not prepare database role");
-      await client.query(
-        exists.rowCount
-          ? statement.replace("CREATE ROLE", "ALTER ROLE")
-          : statement,
-      );
+      if (!existingRoles.rowCount) await client.query(statement);
+      else if (!exists.rowCount)
+        throw new Error("existing Analytics role disappeared during bootstrap");
     }
     await client.query(
       "CREATE SCHEMA IF NOT EXISTS analytics AUTHORIZATION analytics_migrator",

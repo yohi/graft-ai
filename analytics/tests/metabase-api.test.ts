@@ -39,6 +39,93 @@ test("sends Metabase API keys only as an authentication header", async () => {
     String(requests[0]?.init?.body).includes("private-test-key"),
     false,
   );
+  assert.equal(requests[0]?.init?.redirect, "error");
+});
+
+test("uses the default IPv4 loopback URL and accepts IPv6 loopback URLs", async () => {
+  for (const baseUrl of [
+    "http://127.0.0.1:3001",
+    "http://[::1]:3001",
+    "https://127.0.0.1:3001",
+  ]) {
+    let requestCount = 0;
+    const api = new MetabaseApi({
+      baseUrl,
+      apiKey: "private-test-key",
+      fetcher: async () => {
+        requestCount += 1;
+        return Response.json({ id: 1 });
+      },
+    });
+
+    await api.request("/api/user/current");
+    assert.equal(requestCount, 1);
+  }
+});
+
+test("rejects unsafe Metabase URLs before calling the fetcher", async () => {
+  for (const baseUrl of [
+    "https://example.com",
+    "http://192.168.1.2:3001",
+    "http://127.0.0.1.example.com:3001",
+    "http://user:password@127.0.0.1:3001",
+    "http://127.1:3001",
+    "http://2130706433:3001",
+    "http://0x7f000001:3001",
+    "not a URL",
+    "ftp://127.0.0.1:3001",
+  ]) {
+    let requestCount = 0;
+    assert.throws(
+      () =>
+        new MetabaseApi({
+          baseUrl,
+          apiKey: "private-test-key",
+          fetcher: async () => {
+            requestCount += 1;
+            return Response.json({ id: 1 });
+          },
+        }),
+      (error: Error) => {
+        assert.match(error.message, /METABASE_URL/);
+        assert.doesNotMatch(error.message, /private-test-key/);
+        return true;
+      },
+    );
+    assert.equal(requestCount, 0);
+  }
+});
+
+test("does not follow redirects from authenticated request and list calls", async () => {
+  const calls: Array<{ url: string; redirect: RequestRedirect | undefined }> =
+    [];
+  const api = new MetabaseApi({
+    baseUrl: "http://127.0.0.1:3001",
+    apiKey: "private-test-key",
+    fetcher: async (input, init) => {
+      calls.push({
+        url: String(input),
+        redirect: init?.redirect,
+      });
+      return Response.redirect("https://example.com/collect", 302);
+    },
+  });
+
+  await assert.rejects(api.request("/api/card"), /Metabase API GET/);
+  await assert.rejects(api.list("/api/database"), /Metabase API GET/);
+  assert.deepEqual(
+    calls.map(({ url, redirect }) => ({ url, redirect })),
+    [
+      {
+        url: "http://127.0.0.1:3001/api/card",
+        redirect: "error",
+      },
+      {
+        url: "http://127.0.0.1:3001/api/database",
+        redirect: "error",
+      },
+    ],
+  );
 });
 
 test("verifies authentication with the loopback current-user endpoint", async () => {
@@ -102,7 +189,7 @@ test("returns only existing item names, ids, and managed ownership markers", asy
 test("hydrates managed card identity from its detail endpoint when list omits entity_id", async () => {
   const entityId = buildMetabasePlan([]).cards[0]!.entityId;
   const api = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async (input) => {
       const path = new URL(String(input)).pathname;
@@ -129,7 +216,7 @@ test("hydrates managed card identity from its detail endpoint when list omits en
 test("hydrates the management marker when a card has a server-generated entity_id", async () => {
   const entityId = buildMetabasePlan([]).cards[0]!.entityId;
   const api = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async (input) => {
       const path = new URL(String(input)).pathname;
@@ -177,7 +264,7 @@ test("does not include Metabase error response bodies in thrown errors", async (
 
 test("diagnoses malformed list response shapes without exposing response values", async () => {
   const api = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async () =>
       Response.json({ data: [], credential: "must-not-be-printed" }),
@@ -193,7 +280,7 @@ test("diagnoses malformed list response shapes without exposing response values"
 test("sorts malformed response keys using a fixed English locale", async () => {
   const response = { Zebra: true, alpha: true, beta: true };
   const api = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async () => Response.json(response),
   });
@@ -217,14 +304,14 @@ test("normalizes trailing slashes without a backtracking-prone regular expressio
 
 test("unwraps a complete Metabase data/total list response and rejects partial pages", async () => {
   const api = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async () => Response.json({ data: [{ id: 9 }], total: 1 }),
   });
   assert.deepEqual(await api.list("/api/database"), [{ id: 9 }]);
 
   const partialApi = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async () => Response.json({ data: [{ id: 9 }], total: 2 }),
   });
@@ -237,7 +324,7 @@ test("unwraps a complete Metabase data/total list response and rejects partial p
 test("preflights all existing content and refuses owner-name collisions before writes", async () => {
   const writes: string[] = [];
   const api = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async (input, init) => {
       const url = new URL(String(input));
@@ -266,7 +353,7 @@ test("applies managed native Questions using database metadata and creates dashb
     body?: Record<string, unknown>;
   }> = [];
   const api = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async (input, init) => {
       const url = new URL(String(input));
@@ -487,7 +574,7 @@ test("applies managed native Questions using database metadata and creates dashb
 test("resolves every Field Filter before issuing any Metabase writes", async () => {
   const writes: string[] = [];
   const api = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async (input, init) => {
       const path = new URL(String(input)).pathname;
@@ -522,7 +609,7 @@ test("resolves every Field Filter before issuing any Metabase writes", async () 
 
 test("reports visible database names without disclosing connection details", async () => {
   const api = new MetabaseApi({
-    baseUrl: "http://metabase.test",
+    baseUrl: "http://127.0.0.1:3001",
     apiKey: "test",
     fetcher: async (input, init) => {
       const path = new URL(String(input)).pathname;

@@ -305,27 +305,34 @@ async function collectRestEndpoint(
       maxPages: MAX_REST_PAGES,
       nextUrl: typeof saved === "string" ? saved : null,
       onPage: async (_pageUrl, items, nextUrl) => {
+        let pageComplete = true;
         for (const item of items) {
           try {
             await consume(item);
             entry.records += 1;
-          } catch {
+          } catch (error) {
             entry.status = "partial";
-            entry.error = "schema";
+            entry.error = errorKind(error);
+            pageComplete = false;
           }
         }
         entry.pages += 1;
-        checkpoint[endpointKey] = nextUrl ?? true;
-        if (nextUrl) entry.status = "partial";
+        if (pageComplete) {
+          checkpoint[endpointKey] = nextUrl ?? true;
+          if (nextUrl) entry.status = "partial";
+        } else {
+          checkpoint[endpointKey] = _pageUrl;
+        }
         await saveProgress(pool, runId, checkpoint, coverage);
+        if (!pageComplete) throw new GitHubApiError("schema");
       },
     });
     if (!result.complete) {
       entry.status = "partial";
       checkpoint[endpointKey] = result.nextUrl;
     } else {
-      entry.status =
-        entry.status === "partial" && entry.error ? "partial" : "complete";
+      entry.status = "complete";
+      delete entry.error;
       checkpoint[endpointKey] = true;
     }
     await saveProgress(pool, runId, checkpoint, coverage);
@@ -334,6 +341,68 @@ async function collectRestEndpoint(
     entry.error = errorKind(error);
     await saveProgress(pool, runId, checkpoint, coverage);
   }
+}
+
+function expectedEndpointKeys(target: PullRequestTarget): string[] {
+  const suffix = `${target.owner}/${target.repository}#${target.number}`;
+  return [
+    `repository:${target.owner}/${target.repository}`,
+    `pull_request:${suffix}`,
+    `reviews:${suffix}`,
+    `inline:${suffix}`,
+    `issue-comments:${suffix}`,
+    `graphql:${suffix}`,
+  ];
+}
+
+async function readReviewEvidence(
+  pool: Pool,
+  pullRequestId: string,
+): Promise<{
+  hasSkipNotice: boolean;
+  hasReview: boolean;
+  hasUnknown: boolean;
+  findingCount: number;
+}> {
+  const result = await pool.query<{
+    has_skip_notice: boolean;
+    has_review: boolean;
+    has_unknown: boolean;
+    finding_count: string;
+  }>(
+    `SELECT
+       EXISTS (
+         SELECT 1 FROM analytics.review_comments
+         WHERE pull_request_id = $1 AND comment_kind = 'skip_notice'
+       ) AS has_skip_notice,
+       (
+         EXISTS (
+           SELECT 1 FROM analytics.review_submissions
+           WHERE pull_request_id = $1 AND author ILIKE '%coderabbit%'
+         ) OR EXISTS (
+           SELECT 1 FROM analytics.review_comments
+           WHERE pull_request_id = $1 AND author ILIKE '%coderabbit%'
+             AND comment_kind <> 'skip_notice'
+         )
+       ) AS has_review,
+       EXISTS (
+         SELECT 1 FROM analytics.review_comments
+         WHERE pull_request_id = $1 AND comment_kind = 'unknown'
+       ) AS has_unknown,
+       (
+         SELECT count(*)::text FROM analytics.finding_candidates
+         WHERE pull_request_id = $1
+       ) AS finding_count`,
+    [pullRequestId],
+  );
+  const evidence = result.rows[0];
+  if (!evidence) throw new Error("review evidence query returned no row");
+  return {
+    hasSkipNotice: evidence.has_skip_notice,
+    hasReview: evidence.has_review,
+    hasUnknown: evidence.has_unknown,
+    findingCount: Number(evidence.finding_count),
+  };
 }
 
 const THREADS_QUERY = `query ReviewThreads($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -449,7 +518,11 @@ async function collectThreads(
           after,
         },
       );
-      if (response.errorsCount) entry.status = "partial";
+      let parentPageIncomplete = response.errorsCount > 0;
+      if (parentPageIncomplete) {
+        entry.status = "partial";
+        entry.error = "graphql_partial";
+      }
       const threads = response.data.repository?.pullRequest?.reviewThreads;
       if (!threads) throw new GitHubApiError("schema");
       for (const thread of threads.nodes) {
@@ -475,19 +548,35 @@ async function collectThreads(
           });
           return id;
         });
-        let comments = thread.comments.nodes;
-        let commentAfter: string | null = null;
         const threadCommentKey = `${key}:comments:${thread.id}`;
         const savedCommentAfter = checkpoint[threadCommentKey];
-        if (typeof savedCommentAfter === "string")
-          commentAfter = savedCommentAfter;
-        if (savedCommentAfter === true) comments = [];
+        let comments = thread.comments.nodes;
+        let commentsPageInfo = thread.comments.pageInfo;
+        if (typeof savedCommentAfter === "string") {
+          const resumed = await client.postGraphQL<{
+            node: {
+              comments: {
+                nodes: GraphQLComment[];
+                pageInfo: { hasNextPage: boolean; endCursor: string | null };
+              };
+            } | null;
+          }>(THREAD_COMMENTS_QUERY, {
+            id: thread.id,
+            after: savedCommentAfter,
+          });
+          if (resumed.errorsCount || !resumed.data.node) {
+            entry.status = "partial";
+            entry.error = resumed.errorsCount ? "graphql_partial" : "schema";
+            parentPageIncomplete = true;
+            continue;
+          }
+          comments = resumed.data.node.comments.nodes;
+          commentsPageInfo = resumed.data.node.comments.pageInfo;
+        }
 
-        for (
-          let commentPage = 0;
-          commentPage < MAX_GRAPHQL_PAGES;
-          commentPage += 1
-        ) {
+        let childComplete = savedCommentAfter === true;
+        for (let commentPage = 0; !childComplete; commentPage += 1) {
+          let commentPageComplete = true;
           for (const rawComment of comments) {
             try {
               const parsed = parseReviewComment(
@@ -527,23 +616,35 @@ async function collectThreads(
                     outdated: thread.isOutdated,
                   });
                 }
-              });
+                });
               entry.records += 1;
-            } catch {
+            } catch (error) {
               entry.status = "partial";
-              entry.error = "schema";
+              entry.error = errorKind(error);
+              commentPageComplete = false;
             }
           }
-          const pageInfo = thread.comments.pageInfo;
+          if (!commentPageComplete) {
+            parentPageIncomplete = true;
+            break;
+          }
+          const pageInfo = commentsPageInfo;
           if (!pageInfo.hasNextPage || !pageInfo.endCursor) {
             checkpoint[threadCommentKey] = true;
+            await saveProgress(pool, runId, checkpoint, coverage);
+            childComplete = true;
             break;
           }
           if (commentPage + 1 >= MAX_GRAPHQL_PAGES) {
             checkpoint[threadCommentKey] = pageInfo.endCursor;
             entry.status = "partial";
+            entry.error = "page_limit";
+            parentPageIncomplete = true;
+            await saveProgress(pool, runId, checkpoint, coverage);
             break;
           }
+          checkpoint[threadCommentKey] = pageInfo.endCursor;
+          await saveProgress(pool, runId, checkpoint, coverage);
           const commentResponse = await client.postGraphQL<{
             node: {
               comments: {
@@ -560,25 +661,33 @@ async function collectThreads(
             entry.error = commentResponse.errorsCount
               ? "graphql_partial"
               : "schema";
+            parentPageIncomplete = true;
             break;
           }
           comments = commentResponse.data.node.comments.nodes;
-          thread.comments.pageInfo =
-            commentResponse.data.node.comments.pageInfo;
-          commentAfter = pageInfo.endCursor;
-          checkpoint[threadCommentKey] = commentAfter;
-          await saveProgress(pool, runId, checkpoint, coverage);
+          commentsPageInfo = commentResponse.data.node.comments.pageInfo;
         }
+        if (!childComplete) parentPageIncomplete = true;
       }
       entry.pages += 1;
       const pageInfo = threads.pageInfo;
+      if (parentPageIncomplete) {
+        if (after) checkpoint[key] = after;
+        else delete checkpoint[key];
+        entry.status = "partial";
+        await saveProgress(pool, runId, checkpoint, coverage);
+        break;
+      }
       if (!pageInfo.hasNextPage || !pageInfo.endCursor) {
         checkpoint[key] = true;
+        entry.status = "complete";
+        delete entry.error;
         break;
       }
       if (pageIndex + 1 >= MAX_GRAPHQL_PAGES) {
         checkpoint[key] = pageInfo.endCursor;
         entry.status = "partial";
+        entry.error = "page_limit";
         break;
       }
       after = pageInfo.endCursor;
@@ -616,8 +725,7 @@ export async function collectGitHubReviews(
     });
   }
 
-  let repoCount = 0;
-  let prCount = 0;
+  const expectedRunEndpoints = targets.flatMap(expectedEndpointKeys);
   for (const target of targets) {
     const repoKey = `repository:${target.owner}/${target.repository}`;
     let repositoryId: string | null = null;
@@ -630,7 +738,6 @@ export async function collectGitHubReviews(
         repositoryId = await withTransaction(pool, (db) =>
           upsertRepository(db, repository),
         );
-        repoCount += 1;
         checkpoint[repoKey] = true;
         coverage[repoKey] = { status: "complete", records: 1, pages: 1 };
         await saveProgress(pool, runId, checkpoint, coverage);
@@ -668,7 +775,6 @@ export async function collectGitHubReviews(
         );
         checkpoint[prKey] = true;
         coverage[prKey] = { status: "complete", records: 1, pages: 1 };
-        prCount += 1;
         await saveProgress(pool, runId, checkpoint, coverage);
       } catch (error) {
         coverage[prKey] = {
@@ -689,10 +795,6 @@ export async function collectGitHubReviews(
     }
     if (!pullRequestId) continue;
 
-    let reviewExecutions = 0;
-    let skipNotices = 0;
-    let findingCandidates = 0;
-    let classificationUnknown = 0;
     await collectRestEndpoint(
       client,
       pool,
@@ -703,8 +805,6 @@ export async function collectGitHubReviews(
       `/repos/${target.owner}/${target.repository}/pulls/${target.number}/reviews?per_page=100&page=1`,
       async (raw) => {
         const submission = parseSubmission(raw, observedAt);
-        if (submission.author?.toLowerCase().includes("coderabbit"))
-          reviewExecutions += 1;
         await withTransaction(pool, (db) =>
           upsertReviewSubmission(db, repositoryId!, pullRequestId!, submission),
         );
@@ -719,7 +819,7 @@ export async function collectGitHubReviews(
       `inline:${target.owner}/${target.repository}#${target.number}`,
       `/repos/${target.owner}/${target.repository}/pulls/${target.number}/comments?per_page=100&page=1`,
       async (raw) => {
-        const result = await storeComment(
+        await storeComment(
           pool,
           repositoryId!,
           pullRequestId!,
@@ -727,16 +827,6 @@ export async function collectGitHubReviews(
           "inline",
           observedAt,
         );
-        if (result.kind === "skip_notice") skipNotices += 1;
-        if (result.candidate) findingCandidates += 1;
-        if (result.kind === "unknown") classificationUnknown += 1;
-        const parsed = parseReviewComment(raw, "inline");
-        if (
-          parsed.author?.toLowerCase().includes("coderabbit") &&
-          parsed.kind !== "skip_notice"
-        ) {
-          reviewExecutions += 1;
-        }
       },
     );
     await collectRestEndpoint(
@@ -748,7 +838,7 @@ export async function collectGitHubReviews(
       `issue-comments:${target.owner}/${target.repository}#${target.number}`,
       `/repos/${target.owner}/${target.repository}/issues/${target.number}/comments?per_page=100&page=1`,
       async (raw) => {
-        const result = await storeComment(
+        await storeComment(
           pool,
           repositoryId!,
           pullRequestId!,
@@ -756,15 +846,6 @@ export async function collectGitHubReviews(
           "issue_comment",
           observedAt,
         );
-        if (result.kind === "skip_notice") skipNotices += 1;
-        if (result.kind === "unknown") classificationUnknown += 1;
-        const parsed = parseReviewComment(raw, "issue_comment");
-        if (
-          parsed.author?.toLowerCase().includes("coderabbit") &&
-          parsed.kind !== "skip_notice"
-        ) {
-          reviewExecutions += 1;
-        }
       },
     );
     await collectThreads(
@@ -779,21 +860,19 @@ export async function collectGitHubReviews(
       observedAt,
     );
 
-    const endpointKeys = Object.keys(coverage).filter((key) =>
-      key.includes(`${target.owner}/${target.repository}#${target.number}`),
-    );
-    const isPartial = endpointKeys.some(
+    const isPartial = expectedEndpointKeys(target).some(
       (key) => coverage[key]?.status !== "complete",
     );
+    const evidence = await readReviewEvidence(pool, pullRequestId);
     const reviewStatus: PullRequestInput["reviewStatus"] = isPartial
       ? "partial"
-      : skipNotices > 0
+      : evidence.hasSkipNotice
         ? "skip"
-        : reviewExecutions === 0
-          ? "not_reviewed"
-          : classificationUnknown > 0 && findingCandidates === 0
-            ? "unknown"
-            : findingCandidates > 0
+        : evidence.hasUnknown && evidence.findingCount === 0
+          ? "unknown"
+          : !evidence.hasReview
+            ? "not_reviewed"
+            : evidence.findingCount > 0
               ? "findings"
               : "no_findings";
     await pool.query(
@@ -802,21 +881,21 @@ export async function collectGitHubReviews(
     );
   }
 
-  const incomplete = Object.values(coverage).some(
-    (entry) => entry.status !== "complete",
+  const incomplete = expectedRunEndpoints.some(
+    (key) => coverage[key]?.status !== "complete",
   );
-  const status = incomplete
+  const status = targets.length === 0
+    ? "failed"
+    : incomplete
     ? "partial"
-    : repoCount + prCount === 0
-      ? "failed"
-      : "succeeded";
+    : "succeeded";
   await withTransaction(pool, (db) =>
     finishCollectionRun(db, runId!, {
       status,
       finishedAt: new Date(),
       coverage,
       checkpoint,
-      ...(status === "failed" ? { errorCode: "no_records" } : {}),
+      ...(status === "failed" ? { errorCode: "no_targets" } : {}),
     }),
   );
   return { runId, status, coverage };

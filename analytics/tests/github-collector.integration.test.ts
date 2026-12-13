@@ -20,11 +20,15 @@ function json(body: unknown, headers: HeadersInit = {}): Response {
 }
 
 test(
-  "collects, resumes idempotently, and distinguishes a CodeRabbit skip from a finding-free review",
+  "resumes GraphQL-only after failure and retains findings and complete run status",
   { skip: !runIntegration },
   async () => {
     const collector = await createPool("collector");
     const observedAt = new Date("2026-12-13T03:00:00Z");
+    let graphqlRequests = 0;
+    let commentPageTwoRequests = 0;
+    const commentPageCursors: Array<string | null> = [];
+    const restRequests = new Map<string, number>();
     const inline = {
       id: 500,
       node_id: "PRRC_fixture_500",
@@ -52,6 +56,24 @@ test(
       commit_id: "fixture-sha",
       submitted_at: "2026-12-13T02:00:00Z",
     };
+    const graphqlComments = (start: number, count: number) =>
+      Array.from({ length: count }, (_, index) => {
+        const databaseId = start + index;
+        const isFinding = databaseId === 500;
+        return {
+          id: `PRRC_fixture_${databaseId}`,
+          databaseId,
+          body: isFinding ? inline.body : "Synthetic discussion",
+          createdAt: "2026-12-13T02:00:00Z",
+          updatedAt: "2026-12-13T02:00:00Z",
+          path: isFinding ? inline.path : "src/sample.ts",
+          line: isFinding ? inline.line : null,
+          originalCommit: { oid: "fixture-sha" },
+          author: { login: isFinding ? "coderabbitai[bot]" : "fixture-user" },
+          replyTo: null,
+          pullRequestReview: { databaseId: 700 },
+        };
+      });
     const graphqlThread = {
       id: "PRRT_fixture_1",
       isResolved: true,
@@ -60,22 +82,11 @@ test(
       line: 8,
       updatedAt: "2026-12-13T02:05:00Z",
       comments: {
-        nodes: [
-          {
-            id: "PRRC_fixture_500",
-            databaseId: 500,
-            body: inline.body,
-            createdAt: inline.created_at,
-            updatedAt: inline.updated_at,
-            path: inline.path,
-            line: inline.line,
-            originalCommit: { oid: inline.original_commit_id },
-            author: { login: "coderabbitai[bot]" },
-            replyTo: null,
-            pullRequestReview: { databaseId: 700 },
-          },
-        ],
-        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: graphqlComments(500, 100),
+        pageInfo: {
+          hasNextPage: true,
+          endCursor: "comment-cursor-1",
+        },
       },
     };
     const client = new GitHubClient("synthetic-token", async (input, init) => {
@@ -83,6 +94,7 @@ test(
       if (init?.method === "POST") {
         const query = JSON.parse(String(init.body)) as { query: string };
         if (query.query.includes("ReviewThreads")) {
+          graphqlRequests += 1;
           return json({
             data: {
               repository: {
@@ -96,8 +108,52 @@ test(
             },
           });
         }
+        if (query.query.includes("ThreadComments")) {
+          const variables = JSON.parse(String(init.body)) as {
+            variables: { after: string | null };
+          };
+          const cursor = variables.variables.after;
+          commentPageCursors.push(cursor);
+          if (cursor === "comment-cursor-1") {
+            return json({
+              data: {
+                node: {
+                  comments: {
+                    nodes: graphqlComments(600, 100),
+                    pageInfo: {
+                      hasNextPage: true,
+                      endCursor: "comment-cursor-2",
+                    },
+                  },
+                },
+              },
+            });
+          }
+          if (cursor === "comment-cursor-2") {
+            commentPageTwoRequests += 1;
+            if (commentPageTwoRequests <= 3)
+              return new Response("temporary GraphQL failure", {
+                status: 500,
+              });
+            return json({
+              data: {
+                node: {
+                  comments: {
+                    nodes: graphqlComments(700, 1),
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            });
+          }
+          throw new Error(`unexpected comment cursor: ${cursor}`);
+        }
         throw new Error("unexpected GraphQL query");
       }
+      restRequests.set(
+        url.pathname,
+        (restRequests.get(url.pathname) ?? 0) + 1,
+      );
       if (url.pathname === "/repos/analytics-fixture/github-collector") {
         return json({
           full_name: "analytics-fixture/github-collector",
@@ -125,7 +181,7 @@ test(
       if (url.pathname.endsWith("/issues/9/comments"))
         return json([issueComment]);
       throw new Error("unexpected REST endpoint");
-    });
+    }, 15_000, async () => {});
 
     const runIds: string[] = [];
     try {
@@ -143,8 +199,25 @@ test(
         new Date("2026-12-13T03:10:00Z"),
       );
       runIds.push(second.runId);
-      assert.equal(first.status, "succeeded");
+      assert.equal(first.status, "partial");
+      assert.equal(
+        commentPageCursors[4],
+        "comment-cursor-2",
+        "resume must start after the last persisted comment page",
+      );
       assert.equal(second.status, "succeeded");
+      assert.equal(graphqlRequests, 2);
+      assert.equal(restRequests.get("/repos/analytics-fixture/github-collector"), 1);
+      assert.equal(
+        restRequests.get("/repos/analytics-fixture/github-collector/pulls/9"),
+        1,
+      );
+      assert.equal(
+        [...restRequests.entries()]
+          .filter(([path]) => path.includes("/pulls/9/") || path.includes("/issues/9/"))
+          .reduce((total, [, count]) => total + count, 0),
+        3,
+      );
       const summary = await collector.query<{
         review_status: string;
         review_count: string;
@@ -164,7 +237,7 @@ test(
       assert.deepEqual(summary.rows[0], {
         review_status: "skip",
         review_count: "1",
-        comment_count: "2",
+        comment_count: "202",
         candidate_count: "1",
         thread_count: "1",
       });

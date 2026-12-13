@@ -1,0 +1,74 @@
+name: graft-ai-metabase
+
+services:
+  metabase-postgres:
+    image: postgres:16.11@sha256:468e1f126ca5af849799cda06ac9b03d8090aae9fa5163408b3e8da44fad0702
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: metabase
+      POSTGRES_USER: metabase
+      POSTGRES_PASSWORD_FILE: /run/secrets/metabase_app_db_password
+    secrets:
+      - metabase_app_db_password
+    volumes:
+      - metabase-app-data:/var/lib/postgresql/data
+    networks:
+      - metabase-internal
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U metabase -d metabase",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  metabase:
+    image: metabase/metabase:v0.61.2@sha256:913602cabde0de51a5178c2fa548e13fce6bf8dd473bd9cac2164b3bb8c5a1f8
+    restart: unless-stopped
+    depends_on:
+      metabase-postgres:
+        condition: service_healthy
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_DBNAME: metabase
+      MB_DB_PORT: "5432"
+      MB_DB_USER: metabase
+      MB_DB_PASS_FILE: /run/secrets/metabase_app_db_password
+      MB_DB_HOST: metabase-postgres
+    secrets:
+      - metabase_app_db_password
+    ports:
+      - "127.0.0.1:3001:3000"
+    networks:
+      - metabase-internal
+      - analytics
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl --fail --silent --show-error --output /dev/null http://localhost:3000/api/health",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+
+secrets:
+  metabase_app_db_password:
+    file: ./.metabase-secrets/app_db_password
+
+volumes:
+  metabase-app-data:
+    name: graft-ai-metabase-app-pgdata
+
+networks:
+  metabase-internal:
+    name: graft-ai-metabase-internal
+    driver: bridge
+    internal: true
+  analytics:
+    name: graft-ai-analytics-internal
+    external: true

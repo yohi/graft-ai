@@ -9,6 +9,7 @@ workers/worker-configuration.d.ts
 analytics/node_modules/
 analytics/.secrets/
 analytics/.secrets-test/
+analytics/.metabase-secrets/
 
 # Terraform
 terraform/**/.terraform/

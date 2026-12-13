@@ -1,11 +1,15 @@
-.PHONY: install fmt validate test typecheck plan apply dev deploy deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke analytics-secrets analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-test-up analytics-test-migrate analytics-test-integration analytics-test-down analytics-collect analytics-analyze analytics-metabase-secrets analytics-metabase-up analytics-metabase-down analytics-metabase-status analytics-metabase-setup
+.PHONY: install fmt validate test typecheck plan apply dev deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke analytics-secrets analytics-credentials-migrate-plan analytics-credentials-migrate analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-test-up analytics-test-migrate analytics-test-integration analytics-test-down analytics-collect analytics-analyze analytics-metabase-secrets analytics-metabase-up analytics-metabase-down analytics-metabase-status analytics-metabase-setup analytics-metabase-auth analytics-metabase-inventory analytics-metabase-plan analytics-metabase-apply analytics-metabase-dashboard-status analytics-scheduler-install analytics-scheduler-enable analytics-scheduler-disable analytics-scheduler-status analytics-scheduler-run
 
-ANALYTICS_COMPOSE = docker compose --project-directory analytics --project-name graft-ai-analytics -f analytics/docker-compose.yaml
+XDG_CONFIG_HOME ?= $(HOME)/.config
+ANALYTICS_SECRET_DIR ?= $(XDG_CONFIG_HOME)/graft-ai/analytics
+METABASE_SECRET_DIR ?= $(XDG_CONFIG_HOME)/graft-ai/metabase
+ANALYTICS_COMPOSE = ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" docker compose --project-directory analytics --project-name graft-ai-analytics -f analytics/docker-compose.yaml
 ANALYTICS_TEST_COMPOSE = docker compose --project-directory analytics --project-name graft-ai-analytics-test -f analytics/docker-compose.test.yaml
-ANALYTICS_METABASE_COMPOSE = METABASE_SECRET_DIR="$(METABASE_SECRET_DIR)" docker compose --project-directory analytics --project-name graft-ai-metabase -f analytics/docker-compose.metabase.yaml
+ANALYTICS_METABASE_COMPOSE = ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" METABASE_SECRET_DIR="$(abspath $(METABASE_SECRET_DIR))" docker compose --project-directory analytics --project-name graft-ai-metabase -f analytics/docker-compose.metabase.yaml
 ANALYTICS_TEST_ENV = ANALYTICS_TEST_DATABASE=1 ANALYTICS_DB_HOST=127.0.0.1 ANALYTICS_DB_PORT=55433 ANALYTICS_DB_NAME=graft_analytics_test ANALYTICS_SECRET_DIR=.secrets-test
-ANALYTICS_SECRET_DIR ?= analytics/.secrets
-METABASE_SECRET_DIR ?= $(abspath analytics/.metabase-secrets)
+ANALYTICS_CLI = cd analytics && ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" npm run cli --
+ANALYTICS_SOURCE_SECRET_DIR ?=
+METABASE_SOURCE_SECRET_DIR ?=
 
 OTEL_PAYLOAD_STORE ?= d1
 OTEL_PAYLOAD_R2_DRAIN ?= false
@@ -170,22 +174,28 @@ deploy-provider-metrics:
 	cd workers && npx wrangler deploy --config wrangler.provider-metrics.jsonc
 
 analytics-secrets:
-	cd analytics && npm run secrets
+	cd analytics && ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" npm run secrets
+
+analytics-credentials-migrate-plan:
+	cd analytics && ANALYTICS_SOURCE_SECRET_DIR="$(ANALYTICS_SOURCE_SECRET_DIR)" METABASE_SOURCE_SECRET_DIR="$(METABASE_SOURCE_SECRET_DIR)" ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" METABASE_SECRET_DIR="$(abspath $(METABASE_SECRET_DIR))" npm run credentials -- plan
+
+analytics-credentials-migrate:
+	cd analytics && ANALYTICS_SOURCE_SECRET_DIR="$(ANALYTICS_SOURCE_SECRET_DIR)" METABASE_SOURCE_SECRET_DIR="$(METABASE_SOURCE_SECRET_DIR)" ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" METABASE_SECRET_DIR="$(abspath $(METABASE_SECRET_DIR))" npm run credentials -- apply
 
 analytics-up: analytics-secrets
 	$(ANALYTICS_COMPOSE) up -d --wait
 
 analytics-roles: analytics-up
-	cd analytics && npm run cli -- roles
+	$(ANALYTICS_CLI) roles
 
 analytics-down:
 	$(ANALYTICS_COMPOSE) stop postgres
 
 analytics-migrate: analytics-roles
-	cd analytics && npm run cli -- migrate
+	$(ANALYTICS_CLI) migrate
 
 analytics-test-up:
-	cd analytics && ANALYTICS_SECRET_DIR=.secrets-test npm run secrets
+	cd analytics && ANALYTICS_TEST_DATABASE=1 ANALYTICS_SECRET_DIR=.secrets-test npm run secrets
 	$(ANALYTICS_TEST_COMPOSE) up -d --wait
 
 analytics-test-migrate: analytics-test-up
@@ -203,13 +213,13 @@ analytics-test-down:
 	$(ANALYTICS_TEST_COMPOSE) stop postgres
 
 analytics-collect:
-	cd analytics && npm run cli -- collect
+	ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" bash analytics/scripts/analytics-collect.sh
 
 analytics-analyze:
-	cd analytics && npm run cli -- analyze
+	$(ANALYTICS_CLI) analyze
 
 analytics-metabase-secrets:
-	cd analytics && ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" METABASE_SECRET_DIR="$(METABASE_SECRET_DIR)" npm run metabase:secrets
+	cd analytics && ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" METABASE_SECRET_DIR="$(abspath $(METABASE_SECRET_DIR))" npm run metabase:secrets
 
 analytics-metabase-up: analytics-metabase-secrets
 	$(ANALYTICS_METABASE_COMPOSE) up -d --wait
@@ -221,7 +231,36 @@ analytics-metabase-status:
 	$(ANALYTICS_METABASE_COMPOSE) ps
 
 analytics-metabase-setup: analytics-metabase-up
-	@printf '%s\n' 'Metabase is ready at http://127.0.0.1:3001. Complete the first-run setup and follow docs/development-analytics.md for the read-only database and Dashboard setup.'
+	@printf '%s\n' 'Metabase is ready at http://127.0.0.1:3001. Use analytics-metabase-plan, then analytics-metabase-apply to create managed Questions and Dashboards.'
+
+analytics-metabase-plan:
+	node analytics/scripts/metabase-cli-with-key.mjs plan
+
+analytics-metabase-apply:
+	node analytics/scripts/metabase-cli-with-key.mjs apply
+
+analytics-metabase-dashboard-status:
+	node analytics/scripts/metabase-cli-with-key.mjs status
+
+analytics-metabase-auth:
+	node analytics/scripts/metabase-cli-with-key.mjs auth
+
+analytics-metabase-inventory:
+	node analytics/scripts/metabase-cli-with-key.mjs inventory
+
+analytics-scheduler-install:
+	node analytics/scripts/analytics-scheduler.mjs install "$(CURDIR)" "$(PATH)"
+
+analytics-scheduler-enable:
+	systemctl --user enable --now graft-ai-analytics-collect.timer
+
+analytics-scheduler-disable:
+	systemctl --user disable --now graft-ai-analytics-collect.timer
+
+analytics-scheduler-status:
+	systemctl --user status graft-ai-analytics-collect.timer graft-ai-analytics-collect.service
+
+analytics-scheduler-run: analytics-collect
 
 deploy-dashboards:
 	node scripts/deploy-dashboards.mjs

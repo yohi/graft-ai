@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { Pool } from "pg";
 
 export type DatabaseRole = "migrator" | "collector" | "reader";
@@ -11,9 +11,13 @@ const ROLE_CREDENTIAL_FILES: Record<DatabaseRole, string> = {
   reader: "reader_password",
 };
 
+const defaultConfigDirectory = resolve(
+  process.env["XDG_CONFIG_HOME"] ?? resolve(homedir(), ".config"),
+);
 const defaultSecretDirectory = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../.secrets",
+  defaultConfigDirectory,
+  "graft-ai",
+  "analytics",
 );
 
 export function getSecretDirectory(): string {

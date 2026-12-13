@@ -96,6 +96,7 @@ proxy で最も重要な設定は `workers/wrangler.proxy.jsonc` の `CF_ACCOUNT
 - [Dedicated Cloudflare Worker OTel path](docs/cloudflare-worker-ai-gateway-otel.md) — dedicated OTel Worker runbook
 - [Provider metrics](docs/provider-metrics.md) — provider metrics integration
 - [Ollama Cloud reset metrics](docs/ollama-cloud.md) — scheduled reset-window metrics
+- [Development Analytics](docs/development-analytics.md) — local GitHub review / provider usage collection
 
 ## Development
 
@@ -107,6 +108,8 @@ make test
 ```
 
 その他の development command は `Makefile` と `workers/` 配下の package scripts を参照してください。
+
+任意の host-local Development Analytics collector は、専用の Docker Compose PostgreSQL を使います。setup、collection、analysis、停止方法は [Development Analytics](docs/development-analytics.md) を参照してください。
 
 ## License
 

@@ -1,0 +1,36 @@
+name: graft-ai-analytics
+
+services:
+  postgres:
+    image: postgres:16.11@sha256:468e1f126ca5af849799cda06ac9b03d8090aae9fa5163408b3e8da44fad0702
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: graft_analytics
+      POSTGRES_USER: graft_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/analytics_admin_password
+    secrets:
+      - analytics_admin_password
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - analytics-data:/var/lib/postgresql/data
+    networks:
+      - analytics-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U graft_admin -d graft_analytics"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+secrets:
+  analytics_admin_password:
+    file: ./.secrets/admin_password
+
+volumes:
+  analytics-data:
+    name: graft-ai-analytics-pgdata
+
+networks:
+  analytics-internal:
+    name: graft-ai-analytics-internal

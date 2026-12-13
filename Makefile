@@ -1,4 +1,6 @@
-.PHONY: install fmt validate test typecheck plan apply dev deploy deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke
+.PHONY: install fmt validate test typecheck plan apply dev deploy deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke analytics-secrets analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-collect analytics-analyze
+
+ANALYTICS_COMPOSE = docker compose --project-directory analytics --project-name graft-ai-analytics -f analytics/docker-compose.yaml
 
 OTEL_PAYLOAD_STORE ?= d1
 OTEL_PAYLOAD_R2_DRAIN ?= false
@@ -124,6 +126,7 @@ deploy-otel-worker: otel-worker-infrastructure
 	cd workers && npx wrangler deploy --config .wrangler/otel.generated.jsonc
 typecheck:
 	cd workers && npm run typecheck:ci
+	cd analytics && npm run typecheck
 
 plan:
 	terraform -chdir=terraform init
@@ -158,6 +161,30 @@ deploy-ollama:
 
 deploy-provider-metrics:
 	cd workers && npx wrangler deploy --config wrangler.provider-metrics.jsonc
+
+analytics-secrets:
+	cd analytics && npm run secrets
+
+analytics-up: analytics-secrets
+	$(ANALYTICS_COMPOSE) up -d --wait
+
+analytics-roles: analytics-up
+	cd analytics && npm run cli -- roles
+
+analytics-down:
+	$(ANALYTICS_COMPOSE) stop postgres
+
+analytics-migrate: analytics-roles
+	cd analytics && npm run cli -- migrate
+
+analytics-test: analytics-up analytics-migrate
+	cd analytics && ANALYTICS_TEST_DATABASE=1 npm test
+
+analytics-collect:
+	cd analytics && npm run cli -- collect
+
+analytics-analyze:
+	cd analytics && npm run cli -- analyze
 
 deploy-dashboards:
 	node scripts/deploy-dashboards.mjs

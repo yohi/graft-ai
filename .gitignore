@@ -6,6 +6,8 @@ workers/.dev.vars
 workers/.wrangler/
 workers/dist/
 workers/worker-configuration.d.ts
+analytics/node_modules/
+analytics/.secrets/
 
 # Terraform
 terraform/**/.terraform/

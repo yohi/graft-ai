@@ -121,6 +121,33 @@ attempts with exponential backoff. Other 4xx responses are not retried. When
 all providers are skipped, misconfigured, or produce no metrics, the Worker
 logs an error and exits without pushing.
 
+### Local Development Analytics
+
+The optional `analytics/` collector is a host-side, read-only data collection
+and analysis path. It must not change GitHub pull requests or trigger CodeRabbit
+reviews. Its PostgreSQL database runs only through the dedicated Compose project,
+uses a digest-pinned PostgreSQL image, binds its port to loopback, and persists
+data in a named volume that normal shutdown does not remove.
+
+The collector records GitHub repository, pull request, review, comment, and
+review-thread observations for its explicit allowlist. Collection checkpoints
+and per-endpoint coverage distinguish complete, partial, and failed data.
+External identities are upserted so re-running collection is idempotent.
+Retained comment excerpts are redacted and length-limited; raw response bodies,
+credentials, and full review payloads are not stored.
+
+The Codex local App Server adapter may call only `initialize`,
+`initialized`, and `account/rateLimits/read`. Its results describe the local
+Codex App Server surface only; they do not represent ChatGPT web usage.
+CodeRabbit usage collection is limited to read-only `/v1/usage` and
+`/v1/credits` requests. Unavailable, unsupported, or forbidden values remain
+unknown and must never be converted to zero.
+
+Database permissions are separated among migration, collection, and read-only
+analysis roles. Collection failures are isolated by source and recorded with
+coverage and a sanitized error code. The analytics reader role cannot mutate
+stored observations.
+
 ### OpenTelemetry Pipeline
 
 The custom Alloy distribution at `deploy/otel/alloy` owns the OTel trust

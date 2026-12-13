@@ -1,4 +1,8 @@
-.PHONY: install fmt validate test typecheck plan apply dev deploy deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke
+.PHONY: install fmt validate test typecheck plan apply dev deploy deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke analytics-secrets analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-test-up analytics-test-migrate analytics-test-integration analytics-test-down analytics-collect analytics-analyze
+
+ANALYTICS_COMPOSE = docker compose --project-directory analytics --project-name graft-ai-analytics -f analytics/docker-compose.yaml
+ANALYTICS_TEST_COMPOSE = docker compose --project-directory analytics --project-name graft-ai-analytics-test -f analytics/docker-compose.test.yaml
+ANALYTICS_TEST_ENV = ANALYTICS_TEST_DATABASE=1 ANALYTICS_DB_HOST=127.0.0.1 ANALYTICS_DB_PORT=55433 ANALYTICS_DB_NAME=graft_analytics_test ANALYTICS_SECRET_DIR=.secrets-test
 
 OTEL_PAYLOAD_STORE ?= d1
 OTEL_PAYLOAD_R2_DRAIN ?= false
@@ -9,6 +13,7 @@ install:
 
 fmt:
 	cd workers && npm run fmt
+	cd analytics && npm run fmt
 	cd workers && npx prettier --write "../deploy/otel/contracts/encoding.mjs" "../tests/otel-contracts.test.mjs" "../scripts/deploy-dashboards.mjs" "../scripts/deploy-alert-rules.mjs" "../tests/deploy-dashboards.test.mjs" "../tests/deploy-alert-rules.test.mjs" "../tests/otel-cloud-config.test.mjs" "../tests/deployment-contracts.test.mjs"
 	$(MAKE) -C deploy/otel/alloy fmt
 	terraform fmt -recursive
@@ -21,6 +26,7 @@ test:
 	$(MAKE) otel-contracts
 	$(MAKE) otel-alloy-test
 	cd workers && npx vitest run
+	cd analytics && npm test
 	$(MAKE) otel-worker-test
 	node --test tests/parse-jsonc.test.mjs
 	node scripts/verify-terraform-logpush-fields.mjs
@@ -124,6 +130,7 @@ deploy-otel-worker: otel-worker-infrastructure
 	cd workers && npx wrangler deploy --config .wrangler/otel.generated.jsonc
 typecheck:
 	cd workers && npm run typecheck:ci
+	cd analytics && npm run typecheck
 
 plan:
 	terraform -chdir=terraform init
@@ -158,6 +165,45 @@ deploy-ollama:
 
 deploy-provider-metrics:
 	cd workers && npx wrangler deploy --config wrangler.provider-metrics.jsonc
+
+analytics-secrets:
+	cd analytics && npm run secrets
+
+analytics-up: analytics-secrets
+	$(ANALYTICS_COMPOSE) up -d --wait
+
+analytics-roles: analytics-up
+	cd analytics && npm run cli -- roles
+
+analytics-down:
+	$(ANALYTICS_COMPOSE) stop postgres
+
+analytics-migrate: analytics-roles
+	cd analytics && npm run cli -- migrate
+
+analytics-test-up:
+	cd analytics && ANALYTICS_SECRET_DIR=.secrets-test npm run secrets
+	$(ANALYTICS_TEST_COMPOSE) up -d --wait
+
+analytics-test-migrate: analytics-test-up
+	cd analytics && $(ANALYTICS_TEST_ENV) npm run cli -- roles
+	cd analytics && $(ANALYTICS_TEST_ENV) npm run cli -- migrate
+
+analytics-test-integration: analytics-test-migrate
+	cd analytics && $(ANALYTICS_TEST_ENV) npm run test:integration
+
+analytics-test:
+	cd analytics && npm test
+	$(MAKE) analytics-test-integration
+
+analytics-test-down:
+	$(ANALYTICS_TEST_COMPOSE) stop postgres
+
+analytics-collect:
+	cd analytics && npm run cli -- collect
+
+analytics-analyze:
+	cd analytics && npm run cli -- analyze
 
 deploy-dashboards:
 	node scripts/deploy-dashboards.mjs

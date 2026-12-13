@@ -96,6 +96,7 @@ For the complete human-readable reference, see [Configuration](docs/configuratio
 - [Dedicated Cloudflare Worker OTel path](docs/cloudflare-worker-ai-gateway-otel.md) — dedicated OTel Worker runbook
 - [Provider metrics](docs/provider-metrics.md) — provider-side metrics integration
 - [Ollama Cloud reset metrics](docs/ollama-cloud.md) — scheduled reset-window metrics
+- [Development Analytics](docs/development-analytics.md) — local GitHub review and provider-usage collection
 
 ## Development
 
@@ -106,7 +107,21 @@ make install
 make test
 ```
 
-Additional development commands are documented in the `Makefile` and package scripts under `workers/`.
+Analytics has its own clean install, unit tests, format check, and typecheck:
+
+```bash
+cd analytics
+npm ci
+npm run fmt:check
+npm run typecheck
+npm test
+```
+
+Additional development commands are documented in the `Makefile` and package scripts under `workers/` and `analytics/`.
+
+The optional, host-local Development Analytics collector uses a dedicated
+Docker Compose PostgreSQL instance. See [Development Analytics](docs/development-analytics.md)
+for setup, collection, analysis, and shutdown commands.
 
 ## License
 

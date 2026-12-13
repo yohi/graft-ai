@@ -18,8 +18,28 @@ OTel, and Provider Metrics paths.
 
 No PostgreSQL server is installed on the host. Compose publishes the database
 only at `127.0.0.1:55432`; its named volume persists through normal stop/start.
-The database credentials are generated under the ignored `analytics/.secrets/`
-directory and are not printed.
+Credentials default to `$XDG_CONFIG_HOME/graft-ai/analytics` (or
+`~/.config/graft-ai/analytics`) and are not printed. The Metabase application
+database credential defaults to the matching `graft-ai/metabase` directory.
+
+For an existing checkout whose Compose stack still mounts credentials from
+`analytics/.secrets/` or `analytics/.metabase-secrets/`, migrate the active
+credentials before switching Compose files. The migration requires both running
+Compose services, verifies their project, config, volume, and secret bind
+mounts, checks that both reader credentials match, and copies files byte for
+byte without removing the source:
+
+```bash
+make analytics-credentials-migrate-plan \
+  ANALYTICS_SOURCE_SECRET_DIR=/path/to/active/analytics/.secrets \
+  METABASE_SOURCE_SECRET_DIR=/path/to/active/analytics/.metabase-secrets
+make analytics-credentials-migrate \
+  ANALYTICS_SOURCE_SECRET_DIR=/path/to/active/analytics/.secrets \
+  METABASE_SOURCE_SECRET_DIR=/path/to/active/analytics/.metabase-secrets
+```
+
+Review the plan first. If any active identity or credential check fails, stop;
+do not regenerate credentials or remove volumes.
 
 ## Start and migrate
 
@@ -33,6 +53,20 @@ make analytics-migrate
 `analytics-migrate` also starts the stack and initializes the separate
 migration, collector, and read-only reader roles. Migrations can be repeated
 safely.
+
+Before role setup can change database state, it verifies the connected database
+against the selected Compose service, project, PostgreSQL image, loopback-only
+port binding, named data volume, and mounted admin credential source. Existing
+role credentials are checked with separate fresh connections: the configured
+password must connect, and a random incorrect password must be rejected with
+PostgreSQL SQLSTATE `28P01`. A trust rule or any other inconclusive connection
+failure stops setup. This check does not retry or log either password.
+
+PostgreSQL may record one expected failed-password authentication per role
+checked (the admin role on every setup, and the three Analytics roles when
+reusing an existing database). These entries are produced by the deliberate
+negative control; repeated failures beyond that bounded preflight should be
+investigated.
 
 ## Collect and analyze
 
@@ -116,62 +150,42 @@ make analytics-metabase-up
 make analytics-metabase-status
 ```
 
-If the `graft-ai-analytics` Compose project is already running from another
-worktree, do not run `make analytics-up` or `make analytics-migrate` from this
-checkout: the latter depends on the former, and Compose may reconcile the
-existing PostgreSQL container against a different file path. Keep the existing
-container, credentials, and volume, and point Metabase secret setup at the
-existing Analytics credential directory:
-
-```bash
-make analytics-metabase-up \
-  ANALYTICS_SECRET_DIR=/path/to/existing-worktree/analytics/.secrets
-```
-
-If a migration is pending, run it from this checkout without invoking Compose:
-
-```bash
-cd analytics
-ANALYTICS_SECRET_DIR=/path/to/existing-worktree/analytics/.secrets \
-  npm run cli -- migrate
-cd ..
-```
-
-`ANALYTICS_SECRET_DIR` is a local path and must not be committed. The default
-Metabase secret directory is the ignored `analytics/.metabase-secrets/`. Set
-`METABASE_SECRET_DIR` to an absolute, user-private directory outside the
-checkout to share the same credentials between worktrees:
-
-```bash
-install -d -m 700 "$HOME/.local/share/graft-ai/metabase-secrets"
-make analytics-metabase-up \
-  METABASE_SECRET_DIR="$HOME/.local/share/graft-ai/metabase-secrets" \
-  ANALYTICS_SECRET_DIR=/path/to/existing-worktree/analytics/.secrets
-```
+`ANALYTICS_SECRET_DIR` and `METABASE_SECRET_DIR` default to private XDG
+configuration directories outside the checkout. Override them only when the
+target Compose containers are already using a different explicitly identified
+credential directory. Never start Compose from another worktree against a live
+volume until its credential and volume identity have been verified.
 
 The same resolved `METABASE_SECRET_DIR` is used by secret preparation, Compose,
-and Make. The directory and credential files are restricted to the current user
-and must remain outside Git. On a new installation, the app database password
-is generated only when Docker confirms that the fixed Metabase application
-volume does not exist. If Docker is unavailable or volume state cannot be
-checked, preparation fails and Compose is not run.
-
-An existing `graft-ai-metabase-app-pgdata` volume requires its matching
-`app_db_password`. If the selected directory lacks that file, setup stops
-without generating a replacement. Continue an existing installation by
-explicitly setting `METABASE_SECRET_DIR` to the existing directory containing
-that password. The prior default `analytics/.metabase-secrets/` remains a
-supported explicit path for the worktree that owns the existing credentials.
-Do not copy, regenerate, rotate, or guess the application password. If its
-location is unknown, stop and ask the owner to locate the matching credential;
-do not start Compose, remove the volume, or initialize another database.
+and Make. On a new local installation, the application password is generated
+only when Docker confirms the fixed Metabase application volume does not exist.
+If that volume exists but the selected directory lacks its password, setup
+stops without generating a replacement.
+When reusing that volume, Compose waits for Metabase's health check against its
+application database; a rejected application credential leaves startup
+unhealthy, and does not trigger credential replacement.
 
 The Analytics `reader_password` is copied only if the Metabase copy is absent.
 If the source credential differs from the existing Metabase copy, preparation
-stops and leaves both unchanged. The owner must verify which Analytics
-credential is active and explicitly repair only the Metabase copy before
-retrying; never overwrite it automatically. This procedure does not change the
-Analytics credentials or grant additional database privileges.
+stops and leaves both unchanged.
+
+For an existing checkout using legacy credential directories, run the
+credential migration above before starting the Compose files from this
+checkout. A planned migration must show the active Compose config and expected
+named volumes; do not use Compose to reconcile a live service before that
+preflight succeeds.
+
+For example, to explicitly reuse already-migrated XDG credentials:
+
+```bash
+make analytics-metabase-up \
+  ANALYTICS_SECRET_DIR="$XDG_CONFIG_HOME/graft-ai/analytics" \
+  METABASE_SECRET_DIR="$XDG_CONFIG_HOME/graft-ai/metabase"
+```
+
+Do not print passwords or put them in command arguments, Compose files, or Git.
+Credential directories are owner-only (`0700`), and credential files are
+owner-read/write (`0600`).
 
 The Metabase image is pinned to `v0.61.2` and its verified multi-platform
 manifest digest. Its PostgreSQL application database has the separate
@@ -186,14 +200,14 @@ provided by this repository.
 
 Add a PostgreSQL data source with these values:
 
-| Setting | Value |
-| --- | --- |
-| Host | `postgres` |
-| Port | `5432` |
-| Database | `graft_analytics` |
-| Schema | `analytics` |
-| Username | `analytics_reader` |
-| Password | Local `analytics/.metabase-secrets/reader_password` file |
+| Setting  | Value                                             |
+| -------- | ------------------------------------------------- |
+| Host     | `postgres`                                        |
+| Port     | `5432`                                            |
+| Database | `graft_analytics`                                 |
+| Schema   | `analytics`                                       |
+| Username | `analytics_reader`                                |
+| Password | Local `$METABASE_SECRET_DIR/reader_password` file |
 
 Enter the password directly into Metabase's local connection form. Do not put
 it in a URL, shell command, log, screenshot, exported file, or Git-tracked file.
@@ -210,35 +224,45 @@ ssh -N -L 3001:127.0.0.1:3001 <user>@<host>
 Then open `http://127.0.0.1:3001` on the client. Do not add a tunnel, firewall
 rule, or public/LAN listener.
 
-### Create the saved Questions and Dashboards
+### Provision Questions and Dashboards
 
-The SQL source for every Question is version-controlled under
-[`analytics/metabase/questions/`](../analytics/metabase/questions/). The
-Metabase OSS serialization CLI and serialization API are not used because
-serialization is a paid-edition feature. The general Metabase API is
-unversioned, so this MVP avoids depending on it. After the administrator and
-data source are configured:
+The SQL source for each Question is version-controlled under
+[`analytics/metabase/questions/`](../analytics/metabase/questions/). After the
+administrator and `graft_analytics` data source are configured, create a
+Metabase API key for a user authorized to create Questions and Dashboards. Store
+it at `${XDG_CONFIG_HOME:-$HOME/.config}/graft-ai/metabase/api_key`. The parent
+directory must be owner-only (`0700`) and the key file must be owner-read/write
+(`0600`). The Make wrapper passes the key only to its short-lived CLI child,
+which sends it in the `X-API-Key` header; the value is not placed in command
+arguments or printed:
 
-1. In Metabase, create each Question using the SQL editor, select the
-   `graft_analytics` data source, paste the matching SQL file, and save it with
-   the name in the table.
-2. Use Field Filter variables where shown. Map each variable to the specified
-   SQL table alias and column. Keep the variable name unchanged so a dashboard
-   filter can connect to it.
-3. Create the three Dashboards and add the saved Questions listed below.
+```bash
+make analytics-metabase-plan
+make analytics-metabase-dashboard-status
+make analytics-metabase-apply
+```
 
-| Question name | SQL file |
-| --- | --- |
-| Development Overview | `development_overview.sql` |
-| Provider Collection Status | `provider_collection_status.sql` |
-| Findings by Repository | `review_findings_by_repository.sql` |
-| Findings by Pull Request | `review_findings_by_pull_request.sql` |
-| Findings by Classification | `review_findings_by_classification.sql` |
-| Finding Details | `review_finding_details.sql` |
-| Codex Usage Windows | `codex_usage_windows.sql` |
-| CodeRabbit Usage and Credits | `coderabbit_usage_credits.sql` |
+Do not put the key value in shell history, a URL, logs, screenshots, or tracked
+files. The API client
+preflights all existing cards and dashboards before writes. Existing items with
+matching names but no graft-ai ownership marker cause the operation to stop;
+the setup does not adopt or overwrite them. Re-running setup updates only cards
+and dashboards previously created by this setup.
 
-Map Field Filter variables to their SQL table aliases and columns:
+The managed Questions and Dashboard layout are:
+
+| Question name                | SQL file                                |
+| ---------------------------- | --------------------------------------- |
+| Development Overview         | `development_overview.sql`              |
+| Provider Collection Status   | `provider_collection_status.sql`        |
+| Findings by Repository       | `review_findings_by_repository.sql`     |
+| Findings by Pull Request     | `review_findings_by_pull_request.sql`   |
+| Findings by Classification   | `review_findings_by_classification.sql` |
+| Finding Details              | `review_finding_details.sql`            |
+| Codex Usage Windows          | `codex_usage_windows.sql`               |
+| CodeRabbit Usage and Credits | `coderabbit_usage_credits.sql`          |
+
+Field Filter variables map to the SQL table aliases and columns:
 
 - `repository_filter` → `repository.name`
 - `pull_request_filter` → `pull_request.number`
@@ -250,27 +274,26 @@ Findings by Repository uses `repository_filter`. Findings by Pull Request and
 Finding Details use `repository_filter` and `pull_request_filter`. Findings by
 Classification uses all five filters.
 
-| Dashboard | Questions |
-| --- | --- |
-| Development Overview | Development Overview |
-| Development Overview | Provider Collection Status |
-| CodeRabbit Review Analysis | Findings by Repository |
-| CodeRabbit Review Analysis | Findings by Pull Request |
-| CodeRabbit Review Analysis | Findings by Classification |
-| CodeRabbit Review Analysis | Finding Details |
-| Subscription Usage | Codex Usage Windows |
-| Subscription Usage | CodeRabbit Usage and Credits |
+| Dashboard                             | Questions                    |
+| ------------------------------------- | ---------------------------- |
+| Development Overview                  | Development Overview         |
+| Development Overview                  | Provider Collection Status   |
+| CodeRabbit Review Analysis (graft-ai) | Findings by Repository       |
+| CodeRabbit Review Analysis (graft-ai) | Findings by Pull Request     |
+| CodeRabbit Review Analysis (graft-ai) | Findings by Classification   |
+| CodeRabbit Review Analysis (graft-ai) | Finding Details              |
+| Subscription Usage                    | Codex Usage Windows          |
+| Subscription Usage                    | CodeRabbit Usage and Credits |
 
-On **CodeRabbit Review Analysis**, add dashboard filters for Repository,
-Pull Request number, Severity, Category, and Effort, and connect each filter to
-the matching Field Filter variable on the Questions that expose it. The query
+The setup CLI maps the five filters on **CodeRabbit Review Analysis (graft-ai)**
+to the matching Field Filter variables on each Question that exposes them. The query
 results include repository and PR dimensions for filtering and navigation.
 
 Add a text card to **Subscription Usage** that says: “Claude Subscription and
 Ollama Cloud Pro are not collected by this MVP; no usage values are available.”
 No collector or usage estimate is implied for those providers.
 
-The cards report Finding *candidates*, not confirmed defects. Preserve
+The cards report Finding _candidates_, not confirmed defects. Preserve
 `unknown`/`unclassified` categories; do not infer a severity or effort.
 `resolved` and `outdated` are separate observed thread states and do not prove
 that a finding was correctly fixed. CodeRabbit billing-period review counts are
@@ -294,12 +317,32 @@ value.
 
 ### Refresh, stop, and recover
 
-Collection remains manual; this stack does not add a scheduler:
+Collection is manual by default:
 
 ```bash
 make analytics-collect
 make analytics-analyze
 ```
+
+An optional systemd user timer can be installed without enabling it:
+
+```bash
+make analytics-scheduler-install
+make analytics-scheduler-status
+```
+
+Enable or disable it explicitly when desired:
+
+```bash
+make analytics-scheduler-enable
+make analytics-scheduler-disable
+```
+
+The timer runs hourly when enabled. Collection takes a non-blocking lock and
+has a 20-minute timeout; a concurrent run is skipped. Installation only writes
+the user service/timer files and reloads systemd; it does not enable the timer
+or change user linger settings. A user timer runs only while the user systemd
+manager is active.
 
 Refresh the Questions or Dashboards in Metabase after collection. Stop the
 optional stack without deleting its data with:

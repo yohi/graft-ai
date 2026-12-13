@@ -9,6 +9,7 @@ import {
   type FileHandle,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { homedir } from "node:os";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -40,6 +41,11 @@ async function assertRegularCredential(
   const info = await lstat(path);
   if (info.isSymbolicLink() || !info.isFile()) {
     throw new Error(`refusing non-regular credential path: ${name}`);
+  }
+  if (typeof process.getuid === "function" && info.uid !== process.getuid()) {
+    throw new Error(
+      `credential file is not owned by the current user: ${name}`,
+    );
   }
   const value = await readFile(path);
   if (value.length === 0) throw new Error(`empty credential file: ${name}`);
@@ -90,6 +96,14 @@ export async function prepareMetabaseSecrets(
   if (sourceInfo.isSymbolicLink() || !sourceInfo.isDirectory()) {
     throw new Error("refusing symlinked Analytics credential directory");
   }
+  if (
+    typeof process.getuid === "function" &&
+    sourceInfo.uid !== process.getuid()
+  ) {
+    throw new Error(
+      "Analytics credential directory is not owned by the current user",
+    );
+  }
   const sourceReaderPassword = join(sourceDirectory, "reader_password");
   await assertRegularCredential(sourceReaderPassword, "reader_password");
   const readerPassword = await readFile(sourceReaderPassword);
@@ -98,6 +112,14 @@ export async function prepareMetabaseSecrets(
   const directoryInfo = await lstat(secretsDirectory);
   if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
     throw new Error("refusing symlinked credential directory");
+  }
+  if (
+    typeof process.getuid === "function" &&
+    directoryInfo.uid !== process.getuid()
+  ) {
+    throw new Error(
+      "Metabase credential directory is not owned by the current user",
+    );
   }
   await chmod(secretsDirectory, 0o700);
 

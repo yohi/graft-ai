@@ -4,12 +4,14 @@
   "type": "module",
   "scripts": {
     "test": "npm run test:unit",
-    "test:unit": "tsx --test tests/cli.test.ts tests/coderabbit-usage.test.ts tests/codex-app-server.test.ts tests/database.test.ts tests/github-cli.test.ts tests/github-client.test.ts tests/migrations.test.ts tests/metabase-queries.test.ts tests/metabase-secrets.test.ts tests/review-parser.test.ts tests/secrets.test.ts && node --test tests/metabase-compose.test.mjs",
+    "test:unit": "tsx --test tests/bootstrap.test.ts tests/cli.test.ts tests/coderabbit-usage.test.ts tests/codex-app-server.test.ts tests/credential-migration.test.ts tests/database-identity.test.ts tests/database.test.ts tests/github-cli.test.ts tests/github-client.test.ts tests/migrations.test.ts tests/metabase-api.test.ts tests/metabase-queries.test.ts tests/metabase-secrets.test.ts tests/metabase-setup.test.ts tests/review-parser.test.ts tests/scheduler.test.ts tests/secrets.test.ts && node --test tests/metabase-compose.test.mjs tests/metabase-key.test.mjs",
     "test:integration": "tsx --test tests/db.integration.test.ts tests/github-collector.integration.test.ts",
     "typecheck": "tsc --noEmit",
     "cli": "tsx src/cli.ts",
+    "credentials": "tsx src/credential-migration-cli.ts",
     "secrets": "tsx src/secrets-cli.ts",
     "metabase:secrets": "tsx src/metabase-secrets-cli.ts",
+    "metabase:setup": "tsx src/metabase-setup-cli.ts",
     "fmt": "prettier --write \"src/**/*.ts\" \"tests/**/*.test.ts\" package.json package-lock.json",
     "fmt:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.test.ts\" package.json package-lock.json"
   },

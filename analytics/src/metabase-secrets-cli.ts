@@ -1,14 +1,25 @@
 import { resolve } from "node:path";
+import { homedir } from "node:os";
 import {
   metabaseVolumeExists,
   prepareMetabaseSecrets,
 } from "./metabase-secrets.js";
 
 const directory = resolve(
-  process.env["METABASE_SECRET_DIR"] ?? ".metabase-secrets",
+  process.env["METABASE_SECRET_DIR"] ??
+    resolve(
+      process.env["XDG_CONFIG_HOME"] ?? resolve(homedir(), ".config"),
+      "graft-ai",
+      "metabase",
+    ),
 );
 const analyticsSecretDirectory =
-  process.env["ANALYTICS_SECRET_DIR"] ?? ".secrets";
+  process.env["ANALYTICS_SECRET_DIR"] ??
+  resolve(
+    process.env["XDG_CONFIG_HOME"] ?? resolve(homedir(), ".config"),
+    "graft-ai",
+    "analytics",
+  );
 
 try {
   const volumeExists = await metabaseVolumeExists();

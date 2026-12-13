@@ -80,3 +80,37 @@ test("refuses a symlinked credentials directory without touching its target", as
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("fails closed when the Analytics volume exists and any credential is missing", async () => {
+  const directory = await mkdtemp(
+    join(tmpdir(), "graft-ai-analytics-existing-volume-"),
+  );
+  try {
+    await assert.rejects(
+      ensureSecrets(directory, { volumeExists: true }),
+      /existing Analytics volume requires all credential files/,
+    );
+    assert.deepEqual(await readdir(directory), []);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("uses the XDG config directory unless explicitly overridden", async () => {
+  const previousXdg = process.env["XDG_CONFIG_HOME"];
+  const previousSecretDir = process.env["ANALYTICS_SECRET_DIR"];
+  try {
+    process.env["XDG_CONFIG_HOME"] = "/tmp/graft-ai-xdg";
+    delete process.env["ANALYTICS_SECRET_DIR"];
+    const { getSecretDirectory } = await import("../src/database.js");
+    assert.equal(getSecretDirectory(), "/tmp/graft-ai-xdg/graft-ai/analytics");
+    process.env["ANALYTICS_SECRET_DIR"] = "/tmp/explicit-analytics";
+    assert.equal(getSecretDirectory(), "/tmp/explicit-analytics");
+  } finally {
+    if (previousXdg === undefined) delete process.env["XDG_CONFIG_HOME"];
+    else process.env["XDG_CONFIG_HOME"] = previousXdg;
+    if (previousSecretDir === undefined)
+      delete process.env["ANALYTICS_SECRET_DIR"];
+    else process.env["ANALYTICS_SECRET_DIR"] = previousSecretDir;
+  }
+});

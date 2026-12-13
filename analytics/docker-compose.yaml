@@ -25,7 +25,7 @@ services:
 
 secrets:
   analytics_admin_password:
-    file: ./.secrets/admin_password
+    file: ${ANALYTICS_SECRET_DIR:?Set ANALYTICS_SECRET_DIR}/admin_password
 
 volumes:
   analytics-data:

@@ -121,6 +121,56 @@ func TestRedactor_requires_exact_integer_usage_values_without_rounding(t *testin
 	}
 }
 
+func TestRedactor_rejects_negative_underflowing_numeric_string(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"cost_usd": rawJSON(t, `"-1e-400"`),
+	}}
+
+	redacted, status := NewRedactor().Redact(span)
+	if _, ok := redacted.Attributes["cost_usd"]; ok {
+		t.Fatal("negative underflowing numeric string was normalized to zero")
+	}
+	if !status.PayloadDropped || status.PayloadDropReason != "numeric_field_invalid" {
+		t.Fatalf("drop status = %#v, want numeric_field_invalid", status)
+	}
+}
+
+func TestRedactor_preserves_exact_integer_numeric_notations_and_raw_precision(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"input_tokens":  rawJSON(t, `"1.2e1"`),
+		"output_tokens": rawJSON(t, `"0x1.8p1"`),
+		"total_tokens":  rawJSON(t, `9007199254740993`),
+	}}
+
+	redacted, status := NewRedactor().Redact(span)
+	if status.PayloadDropped {
+		t.Fatalf("valid integer values were dropped: %#v", status)
+	}
+	for key, want := range map[string]string{
+		"input_tokens":  "12",
+		"output_tokens": "3",
+		"total_tokens":  "9007199254740993",
+	} {
+		if got := string(redacted.Attributes[key]); got != want {
+			t.Errorf("%s = %s, want %s", key, got, want)
+		}
+	}
+}
+
+func TestRedactor_rejects_small_input_with_extreme_fractional_exponent(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"input_tokens": rawJSON(t, `"1e-1000001"`),
+	}}
+
+	redacted, status := NewRedactor().Redact(span)
+	if _, ok := redacted.Attributes["input_tokens"]; ok {
+		t.Fatal("fractional token count survived redaction")
+	}
+	if !status.PayloadDropped || status.PayloadDropReason != "numeric_field_invalid" {
+		t.Fatalf("drop status = %#v, want numeric_field_invalid", status)
+	}
+}
+
 func TestRedactor_rejects_nonfinite_double_after_decode(t *testing.T) {
 	span := Span{Attributes: map[string]json.RawMessage{
 		"cost_usd": rawJSON(t, `null`),

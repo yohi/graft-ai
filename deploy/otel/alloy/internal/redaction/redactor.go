@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
-	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,6 +27,7 @@ type Span struct {
 	EndUnixNano        uint64
 	Attributes         map[string]json.RawMessage
 	ResourceAttributes map[string]json.RawMessage
+	DroppedAttribute   bool
 }
 
 type RedactedSpan struct {
@@ -49,6 +49,10 @@ func NewRedactor() Redactor {
 func (Redactor) Redact(span Span) (RedactedSpan, RedactionStatus) {
 	name := ""
 	status := RedactionStatus{}
+	if span.DroppedAttribute {
+		status.PayloadDropped = true
+		status.PayloadDropReason = "unsafe_attribute_dropped"
+	}
 	if span.Name == "cf.aig.request" {
 		name = span.Name
 	} else if span.Name != "" {
@@ -265,13 +269,13 @@ func finiteNonnegativeNumber(value json.RawMessage) (float64, bool) {
 			return 0, false
 		}
 		number, err := strconv.ParseFloat(text, 64)
-		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number == 0 && negativeNonzeroLiteral([]byte(text)) {
 			return 0, false
 		}
 		return number, true
 	}
 	var number float64
-	if json.Unmarshal(trimmed, &number) != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+	if json.Unmarshal(trimmed, &number) != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number == 0 && negativeNonzeroLiteral(trimmed) {
 		return 0, false
 	}
 	return number, true
@@ -289,8 +293,150 @@ func exactInteger(value json.RawMessage) bool {
 		}
 		trimmed = []byte(text)
 	}
-	rational, ok := new(big.Rat).SetString(string(trimmed))
-	return ok && rational.IsInt()
+	text := trimmed
+	if len(text) == 0 {
+		return false
+	}
+	if text[0] == '+' || text[0] == '-' {
+		text = text[1:]
+	}
+	if len(text) == 0 {
+		return false
+	}
+	hexadecimal := len(text) >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')
+	fractionScale := 1
+	limit := len(text) + 1
+	exponentMarkers := "eE"
+	if hexadecimal {
+		text = text[2:]
+		fractionScale = 4
+		limit = len(text)*4 + 1
+		exponentMarkers = "pP"
+	}
+	exponent := 0
+	if index := bytes.IndexAny(text, exponentMarkers); index >= 0 {
+		var ok bool
+		exponent, ok = boundedExponent(text[index+1:], limit)
+		if !ok {
+			return false
+		}
+		text = text[:index]
+	}
+	return exactIntegerMantissa(text, exponent, fractionScale, hexadecimal)
+}
+
+func exactIntegerMantissa(text []byte, exponent, fractionScale int, hexadecimal bool) bool {
+	dotSeen := false
+	digits, fractionalDigits, trailingFactor := 0, 0, 0
+	nonzero := false
+	for _, char := range text {
+		if char == '.' {
+			if dotSeen {
+				return false
+			}
+			dotSeen = true
+			continue
+		}
+		if char == '_' {
+			continue
+		}
+		value := int(char - '0')
+		if hexadecimal {
+			var ok bool
+			value, ok = hexDigit(char)
+			if !ok {
+				return false
+			}
+		} else if value < 0 || value > 9 {
+			return false
+		}
+		digits++
+		if dotSeen {
+			fractionalDigits++
+		}
+		if value == 0 {
+			trailingFactor += fractionScale
+		} else {
+			nonzero = true
+			trailingFactor = trailingZeroBits(value)
+		}
+	}
+	if digits == 0 {
+		return false
+	}
+	if !nonzero {
+		return true
+	}
+	scale := exponent - fractionScale*fractionalDigits
+	return scale >= 0 || trailingFactor >= -scale
+}
+
+func boundedExponent(text []byte, limit int) (int, bool) {
+	if len(text) == 0 {
+		return 0, false
+	}
+	sign := 1
+	if text[0] == '+' || text[0] == '-' {
+		if text[0] == '-' {
+			sign = -1
+		}
+		text = text[1:]
+	}
+	magnitude, digits := 0, 0
+	for _, char := range text {
+		if char == '_' {
+			continue
+		}
+		if char < '0' || char > '9' {
+			return 0, false
+		}
+		digits++
+		if magnitude < limit {
+			magnitude = min(limit, magnitude*10+int(char-'0'))
+		}
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	return sign * magnitude, true
+}
+
+func hexDigit(value byte) (int, bool) {
+	switch {
+	case '0' <= value && value <= '9':
+		return int(value - '0'), true
+	case 'a' <= value && value <= 'f':
+		return int(value-'a') + 10, true
+	case 'A' <= value && value <= 'F':
+		return int(value-'A') + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func trailingZeroBits(value int) int {
+	bits := 0
+	for value&1 == 0 {
+		bits++
+		value >>= 1
+	}
+	return bits
+}
+
+func negativeNonzeroLiteral(value []byte) bool {
+	if len(value) < 2 || value[0] != '-' {
+		return false
+	}
+	hexadecimal := len(value) >= 3 && value[1] == '0' && (value[2] == 'x' || value[2] == 'X')
+	for _, char := range value[1:] {
+		if (hexadecimal && (char == 'p' || char == 'P')) || (!hexadecimal && (char == 'e' || char == 'E')) {
+			break
+		}
+		if (char >= '1' && char <= '9') || (hexadecimal && ((char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F'))) {
+			return true
+		}
+	}
+	return false
 }
 
 func attributeDropReason(key string) string {

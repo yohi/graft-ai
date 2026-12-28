@@ -3,6 +3,7 @@ package ingress
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -258,6 +259,9 @@ func TestReceiver_and_wires_do_not_retain_bytes_canaries(t *testing.T) {
 	if !ok || len(envelope.Spans) != 1 {
 		t.Fatalf("queue envelope = %#v, ok = %v", envelope, ok)
 	}
+	if !envelope.Spans[0].Status.PayloadDropped || envelope.Spans[0].Status.PayloadDropReason != "unsafe_attribute_dropped" {
+		t.Fatalf("Queue bytes-drop status = %#v, want unsafe_attribute_dropped", envelope.Spans[0].Status)
+	}
 	queueBytes, err := json.Marshal(envelope)
 	if err != nil {
 		t.Fatal(err)
@@ -285,6 +289,12 @@ func TestReceiver_and_wires_do_not_retain_bytes_canaries(t *testing.T) {
 	}
 	if got := string(result.Loki[0].Fields["duration_ms"]); got != "125.5" {
 		t.Fatalf("Loki duration_ms = %s, want alias value 125.5", got)
+	}
+	if got := string(result.Loki[0].Fields["payload_dropped"]); got != "true" {
+		t.Fatalf("Loki payload_dropped = %s, want true", got)
+	}
+	if got := string(result.Loki[0].Fields["payload_drop_reason"]); got != `"unsafe_attribute_dropped"` {
+		t.Fatalf("Loki payload_drop_reason = %s, want unsafe_attribute_dropped", got)
 	}
 	if len(result.Tempo) != 1 || string(result.Tempo[0].Attributes["duration_ms"]) != "125.5" {
 		t.Fatalf("Tempo attributes = %#v, want duration_ms alias 125.5", result.Tempo)
@@ -322,6 +332,134 @@ func TestReceiver_and_wires_do_not_retain_bytes_canaries(t *testing.T) {
 				t.Errorf("%s payload retained a synthetic bytes canary", label)
 			}
 		}
+	}
+}
+
+func TestReceiver_marks_dropped_bytes_values_without_retaining_them(t *testing.T) {
+	const spanCanary = "synthetic-span-bytes-canary"
+	const resourceCanary = "synthetic-resource-bytes-canary"
+	payload := &collectortracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{
+				{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(resourceCanary)}}},
+			}},
+			ScopeSpans: []*tracepb.ScopeSpans{{
+				Spans: []*tracepb.Span{{
+					TraceId: []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
+					SpanId:  []byte{0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
+					Name:    "cf.aig.request",
+					Attributes: []*commonpb.KeyValue{
+						{Key: "model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(spanCanary)}}},
+					},
+				}},
+			}},
+		}},
+	}
+	body, err := proto.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal OTLP protobuf: %v", err)
+	}
+	receiver, queue := newTestReceiver(t, 2)
+	request := newIngestRequest(t, "http://example.test/v1/traces", body, "application/x-protobuf", "")
+	response := httptest.NewRecorder()
+	receiver.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.Code)
+	}
+	envelope, ok := queue.Dequeue(request.Context())
+	if !ok || len(envelope.Spans) != 1 {
+		t.Fatalf("queue envelope = %#v, ok = %v", envelope, ok)
+	}
+	if !envelope.Spans[0].Status.PayloadDropped {
+		t.Fatal("Queue span did not report dropped BytesValue attributes")
+	}
+	if got := envelope.Spans[0].Status.PayloadDropReason; got != "unsafe_attribute_dropped" {
+		t.Fatalf("Queue drop reason = %q, want unsafe_attribute_dropped", got)
+	}
+	queueBytes, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requestSelector, err := selector.NewRequestSelector(4, 1<<20, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestSelector.AddAt(envelope.Spans[0], time.Now())
+	selected := requestSelector.FlushAll()
+	sampler, err := sampling.NewSampler("synthetic-bytes-value-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := fanout.NewFanOut(sampler).Trace(selected[0], sampling.MaxRatePPM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Loki) != 1 {
+		t.Fatalf("Loki records = %d, want 1", len(result.Loki))
+	}
+	if got := string(result.Loki[0].Fields["payload_dropped"]); got != "true" {
+		t.Fatalf("Loki payload_dropped = %s, want true", got)
+	}
+	if got := string(result.Loki[0].Fields["payload_drop_reason"]); got != `"unsafe_attribute_dropped"` {
+		t.Fatalf("Loki payload_drop_reason = %s, want unsafe_attribute_dropped", got)
+	}
+
+	tempoBytes, err := json.Marshal(result.Tempo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lokiBytes, err := json.Marshal(result.Loki)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metricsBytes, err := wire.EncodeMetrics(result.Metrics, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for label, output := range map[string][]byte{
+		"queue": queueBytes, "Tempo": tempoBytes, "Loki": lokiBytes, "metrics": metricsBytes,
+	} {
+		for _, canary := range []string{spanCanary, resourceCanary, base64.StdEncoding.EncodeToString([]byte(spanCanary)), base64.StdEncoding.EncodeToString([]byte(resourceCanary))} {
+			if strings.Contains(string(output), canary) {
+				t.Errorf("%s payload retained a synthetic BytesValue canary", label)
+			}
+		}
+	}
+
+	controlPayload := &collectortracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{
+				stringAttribute("service.name", "service-a"),
+			}},
+			ScopeSpans: []*tracepb.ScopeSpans{{
+				Spans: []*tracepb.Span{{
+					TraceId: []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
+					SpanId:  []byte{0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
+					Name:    "cf.aig.request",
+					Attributes: []*commonpb.KeyValue{
+						stringAttribute("model", "model-a"),
+					},
+				}},
+			}},
+		}},
+	}
+	controlBody, err := proto.Marshal(controlPayload)
+	if err != nil {
+		t.Fatalf("marshal control OTLP protobuf: %v", err)
+	}
+	controlRequest := newIngestRequest(t, "http://example.test/v1/traces", controlBody, "application/x-protobuf", "")
+	controlResponse := httptest.NewRecorder()
+	receiver.ServeHTTP(controlResponse, controlRequest)
+	if controlResponse.Code != http.StatusOK {
+		t.Fatalf("control status = %d, want 200", controlResponse.Code)
+	}
+	controlEnvelope, ok := queue.Dequeue(controlRequest.Context())
+	if !ok || len(controlEnvelope.Spans) != 1 {
+		t.Fatalf("control queue envelope = %#v, ok = %v", controlEnvelope, ok)
+	}
+	if controlEnvelope.Spans[0].Status.PayloadDropped || controlEnvelope.Spans[0].Status.PayloadDropReason != "" {
+		t.Fatalf("ordinary string attributes reported a drop: %#v", controlEnvelope.Spans[0].Status)
 	}
 }
 

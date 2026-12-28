@@ -358,7 +358,10 @@ func exactIntegerMantissa(text []byte, exponent, fractionScale int, hexadecimal 
 			trailingFactor += fractionScale
 		} else {
 			nonzero = true
-			trailingFactor = trailingZeroBits(value)
+			trailingFactor = 0
+			if hexadecimal {
+				trailingFactor = trailingZeroBits(value)
+			}
 		}
 	}
 	if digits == 0 {

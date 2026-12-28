@@ -216,34 +216,25 @@ func TestReceiver_and_wires_do_not_retain_bytes_canaries(t *testing.T) {
 	const paddedEncoding = "c3ludGhldGljLXByaXZhdGUtY2FuYXJ5"
 	const unpaddedCanary = "abc123xyz"
 	const unpaddedEncoding = "YWJjMTIzeHl6"
-	payload := &collectortracepb.ExportTraceServiceRequest{
-		ResourceSpans: []*tracepb.ResourceSpans{{
-			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{
-				{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(unpaddedCanary)}}},
-				stringAttribute("service.version", "version-1"),
-			}},
-			ScopeSpans: []*tracepb.ScopeSpans{{
-				Spans: []*tracepb.Span{{
-					TraceId: []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
-					SpanId:  []byte{0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
-					Name:    "cf.aig.request",
-					Kind:    tracepb.Span_SPAN_KIND_SERVER,
-					Attributes: []*commonpb.KeyValue{
-						{Key: "model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(paddedCanary)}}},
-						{Key: "gen_ai.request.model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_KvlistValue{KvlistValue: &commonpb.KeyValueList{Values: []*commonpb.KeyValue{
-							{Key: "nested", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(unpaddedCanary)}}},
-						}}}}},
-						stringAttribute("provider", "provider-a"),
-						intAttribute("status_code", 200),
-						{Key: "cost_usd", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: 0}}},
-						{Key: "gen_ai.duration_ms", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: 125.5}}},
-						stringAttribute("env", "test"),
-						stringAttribute("gateway", "main"),
-					},
-				}},
-			}},
-		}},
-	}
+	payload := bytesValueTestRequest(
+		tracepb.Span_SPAN_KIND_SERVER,
+		[]*commonpb.KeyValue{
+			{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(unpaddedCanary)}}},
+			stringAttribute("service.version", "version-1"),
+		},
+		[]*commonpb.KeyValue{
+			{Key: "model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(paddedCanary)}}},
+			{Key: "gen_ai.request.model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_KvlistValue{KvlistValue: &commonpb.KeyValueList{Values: []*commonpb.KeyValue{
+				{Key: "nested", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(unpaddedCanary)}}},
+			}}}}},
+			stringAttribute("provider", "provider-a"),
+			intAttribute("status_code", 200),
+			{Key: "cost_usd", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: 0}}},
+			{Key: "gen_ai.duration_ms", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: 125.5}}},
+			stringAttribute("env", "test"),
+			stringAttribute("gateway", "main"),
+		},
+	)
 	body, err := proto.Marshal(payload)
 	if err != nil {
 		t.Fatalf("marshal OTLP protobuf: %v", err)
@@ -338,23 +329,15 @@ func TestReceiver_and_wires_do_not_retain_bytes_canaries(t *testing.T) {
 func TestReceiver_marks_dropped_bytes_values_without_retaining_them(t *testing.T) {
 	const spanCanary = "synthetic-span-bytes-canary"
 	const resourceCanary = "synthetic-resource-bytes-canary"
-	payload := &collectortracepb.ExportTraceServiceRequest{
-		ResourceSpans: []*tracepb.ResourceSpans{{
-			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{
-				{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(resourceCanary)}}},
-			}},
-			ScopeSpans: []*tracepb.ScopeSpans{{
-				Spans: []*tracepb.Span{{
-					TraceId: []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
-					SpanId:  []byte{0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
-					Name:    "cf.aig.request",
-					Attributes: []*commonpb.KeyValue{
-						{Key: "model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(spanCanary)}}},
-					},
-				}},
-			}},
-		}},
-	}
+	payload := bytesValueTestRequest(
+		tracepb.Span_SPAN_KIND_UNSPECIFIED,
+		[]*commonpb.KeyValue{
+			{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(resourceCanary)}}},
+		},
+		[]*commonpb.KeyValue{
+			{Key: "model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(spanCanary)}}},
+		},
+	)
 	body, err := proto.Marshal(payload)
 	if err != nil {
 		t.Fatalf("marshal OTLP protobuf: %v", err)
@@ -460,6 +443,23 @@ func TestReceiver_marks_dropped_bytes_values_without_retaining_them(t *testing.T
 	}
 	if controlEnvelope.Spans[0].Status.PayloadDropped || controlEnvelope.Spans[0].Status.PayloadDropReason != "" {
 		t.Fatalf("ordinary string attributes reported a drop: %#v", controlEnvelope.Spans[0].Status)
+	}
+}
+
+func bytesValueTestRequest(kind tracepb.Span_SpanKind, resourceAttributes, spanAttributes []*commonpb.KeyValue) *collectortracepb.ExportTraceServiceRequest {
+	return &collectortracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: resourceAttributes},
+			ScopeSpans: []*tracepb.ScopeSpans{{
+				Spans: []*tracepb.Span{{
+					TraceId:    []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
+					SpanId:     []byte{0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
+					Name:       "cf.aig.request",
+					Kind:       kind,
+					Attributes: spanAttributes,
+				}},
+			}},
+		}},
 	}
 }
 

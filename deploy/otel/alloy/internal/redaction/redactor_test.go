@@ -137,9 +137,12 @@ func TestRedactor_rejects_negative_underflowing_numeric_string(t *testing.T) {
 
 func TestRedactor_preserves_exact_integer_numeric_notations_and_raw_precision(t *testing.T) {
 	span := Span{Attributes: map[string]json.RawMessage{
-		"input_tokens":  rawJSON(t, `"1.2e1"`),
-		"output_tokens": rawJSON(t, `"0x1.8p1"`),
-		"total_tokens":  rawJSON(t, `9007199254740993`),
+		"input_tokens":              rawJSON(t, `"1.2e1"`),
+		"output_tokens":             rawJSON(t, `"0x1.8p1"`),
+		"total_tokens":              rawJSON(t, `9007199254740993`),
+		"status_code":               rawJSON(t, `"120e-1"`),
+		"http.response.status_code": rawJSON(t, `"12.0"`),
+		"gen_ai.usage.total_tokens": rawJSON(t, `"0x18p0"`),
 	}}
 
 	redacted, status := NewRedactor().Redact(span)
@@ -147,13 +150,43 @@ func TestRedactor_preserves_exact_integer_numeric_notations_and_raw_precision(t 
 		t.Fatalf("valid integer values were dropped: %#v", status)
 	}
 	for key, want := range map[string]string{
-		"input_tokens":  "12",
-		"output_tokens": "3",
-		"total_tokens":  "9007199254740993",
+		"input_tokens":              "12",
+		"output_tokens":             "3",
+		"total_tokens":              "9007199254740993",
+		"status_code":               "12",
+		"http.response.status_code": "12",
+		"gen_ai.usage.total_tokens": "24",
 	} {
 		if got := string(redacted.Attributes[key]); got != want {
 			t.Errorf("%s = %s, want %s", key, got, want)
 		}
+	}
+}
+
+func TestRedactor_rejects_noninteger_decimal_usage_values(t *testing.T) {
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "raw fraction", key: "input_tokens", value: `1.2`},
+		{name: "string fraction", key: "status_code", value: `"0.8"`},
+		{name: "fractional exponent", key: "http.response.status_code", value: `"12e-1"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			span := Span{Attributes: map[string]json.RawMessage{tt.key: rawJSON(t, tt.value)}}
+
+			redacted, status := NewRedactor().Redact(span)
+
+			if _, ok := redacted.Attributes[tt.key]; ok {
+				t.Fatalf("non-integer %s value %s survived redaction", tt.key, tt.value)
+			}
+			if !status.PayloadDropped || status.PayloadDropReason != "numeric_field_invalid" {
+				t.Fatalf("redaction status = %#v, want numeric_field_invalid", status)
+			}
+		})
 	}
 }
 

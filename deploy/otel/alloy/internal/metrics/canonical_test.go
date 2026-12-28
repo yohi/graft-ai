@@ -108,4 +108,42 @@ func TestCanonicalMetrics_usesCloudflareProviderFallback(t *testing.T) {
 	}
 }
 
+func TestCanonicalMetrics_uses_gen_ai_duration_ms_alias(t *testing.T) {
+	span := redaction.RedactedSpan{Span: redaction.Span{
+		StartUnixNano: 1_000_000_000,
+		EndUnixNano:   2_000_000_000,
+		Attributes: map[string]json.RawMessage{
+			"graft_ai.request_span": raw(`true`),
+			"gen_ai.duration_ms":    raw(`125.5`),
+		},
+	}}
+
+	normalized := NewCanonicalMetrics().Normalize(span)
+	for _, sample := range normalized.Samples {
+		if sample.Name == DurationMetric {
+			if sample.Value != 0.1255 {
+				t.Fatalf("duration seconds = %v, want 0.1255 from gen_ai.duration_ms", sample.Value)
+			}
+			return
+		}
+	}
+	t.Fatal("duration metric was not emitted")
+}
+
+func TestCanonicalMetrics_counts_lowercase_error_status_after_redaction(t *testing.T) {
+	span := redaction.Span{Attributes: map[string]json.RawMessage{
+		"graft_ai.request_span": raw(`true`),
+		"status":                raw(`"error"`),
+	}}
+	redacted, _ := redaction.NewRedactor().Redact(span)
+
+	normalized := NewCanonicalMetrics().Normalize(redacted)
+	for _, sample := range normalized.Samples {
+		if sample.Name == ErrorsMetric {
+			return
+		}
+	}
+	t.Fatal("lowercase error status did not produce the existing RED error metric")
+}
+
 func raw(value string) json.RawMessage { return json.RawMessage(value) }

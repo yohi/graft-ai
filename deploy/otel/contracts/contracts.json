@@ -113,15 +113,13 @@
       "total_tokens",
       "cost_usd",
       "duration_ms",
-      "prompt",
-      "completion",
-      "payload_truncated",
       "payload_dropped",
       "payload_drop_reason"
     ],
     "lokiLabels": ["model", "status_code", "env", "gateway"],
     "payloadDropReasons": [
-      "redaction_failure",
+      "unsafe_attribute_dropped",
+      "unsafe_text_dropped",
       "numeric_field_invalid",
       "line_size",
       "line_size_metadata"

@@ -101,7 +101,7 @@ test(
                   output_tokens: 7,
                   total_tokens: 19,
                   cost_usd: 0.0125,
-                  prompt: "[REDACTED]",
+                  payload_dropped: true,
                 }),
               ],
             ],

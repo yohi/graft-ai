@@ -1,6 +1,7 @@
 package spanlogs
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -45,7 +46,7 @@ func TestProjector_emits_only_allowlisted_fields_and_fixed_labels(t *testing.T) 
 	if !reflect.DeepEqual(record.Labels, wantLabels) {
 		t.Fatalf("labels = %#v, want %#v", record.Labels, wantLabels)
 	}
-	for _, key := range []string{"trace_id", "span_id", "request_id", "model", "provider", "status", "status_code", "input_tokens", "output_tokens", "total_tokens", "cost_usd", "duration_ms", "prompt"} {
+	for _, key := range []string{"trace_id", "span_id", "request_id", "model", "provider", "status", "status_code", "input_tokens", "output_tokens", "total_tokens", "cost_usd", "duration_ms"} {
 		if _, ok := record.Fields[key]; !ok {
 			t.Fatalf("allowlisted field %q is missing", key)
 		}
@@ -55,6 +56,44 @@ func TestProjector_emits_only_allowlisted_fields_and_fixed_labels(t *testing.T) 
 	}
 	if _, ok := record.Fields["trace_id"]; !ok {
 		t.Fatalf("trace_id was not projected")
+	}
+}
+
+func TestProjector_projectsGenAIProviderToCanonicalProvider(t *testing.T) {
+	span := redaction.RedactedSpan{Span: redaction.Span{
+		Attributes: map[string]json.RawMessage{
+			"gen_ai.model.provider": raw(`"smoke-provider"`),
+		},
+	}}
+
+	record, _ := NewProjector().ProjectRequestSpan(span)
+	if string(record.Fields["provider"]) != `"smoke-provider"` {
+		t.Fatalf("provider = %s, want %q", record.Fields["provider"], "smoke-provider")
+	}
+}
+
+func TestProjector_never_emits_prompt_or_completion_fields(t *testing.T) {
+	span := redaction.RedactedSpan{Span: redaction.Span{
+		TraceID: "00112233445566778899aabbccddeeff",
+		Attributes: map[string]json.RawMessage{
+			redaction.PromptAttribute:     raw(`{"text":"synthetic-private-prompt"}`),
+			redaction.CompletionAttribute: raw(`{"text":"synthetic-private-completion"}`),
+			"model":                       raw(`"model-a"`),
+		},
+	}}
+
+	record, _ := NewProjector().ProjectRequestSpan(span)
+	for _, key := range []string{"prompt", "completion"} {
+		if _, ok := record.Fields[key]; ok {
+			t.Errorf("Loki field %q was emitted", key)
+		}
+	}
+	encoded, err := json.Marshal(record.Fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte("synthetic-private-")) {
+		t.Fatalf("content reached projected Loki record: %s", encoded)
 	}
 }
 

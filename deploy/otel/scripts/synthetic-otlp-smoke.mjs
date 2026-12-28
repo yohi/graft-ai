@@ -63,7 +63,7 @@ function lokiRecordMatches(stream) {
         record.output_tokens === 7 &&
         record.total_tokens === 19 &&
         Math.abs(record.cost_usd - 0.0125) < 1e-9 &&
-        serialized.includes("[REDACTED]") &&
+        record.payload_dropped === true &&
         !serialized.includes("sk-live-smoke")
       );
     } catch {

@@ -33,7 +33,7 @@ func decodeSpans(body []byte, contentType string) ([]redaction.Span, error) {
 
 	var spans []redaction.Span
 	for _, resource := range payload.GetResourceSpans() {
-		resourceAttributes := attributeMap(resource.GetResource().GetAttributes())
+		resourceAttributes, resourceDroppedAttribute := attributeMap(resource.GetResource().GetAttributes())
 		for _, scope := range resource.GetScopeSpans() {
 			for _, span := range scope.GetSpans() {
 				if len(span.GetTraceId()) != 16 {
@@ -45,7 +45,7 @@ func decodeSpans(body []byte, contentType string) ([]redaction.Span, error) {
 				if parentSpanID := span.GetParentSpanId(); len(parentSpanID) != 0 && len(parentSpanID) != 8 {
 					continue
 				}
-				attributes := attributeMap(span.GetAttributes())
+				attributes, spanDroppedAttribute := attributeMap(span.GetAttributes())
 				normalizeAttributes(attributes, span)
 				parentSpanID := hex.EncodeToString(span.GetParentSpanId())
 				spans = append(spans, redaction.Span{
@@ -60,6 +60,7 @@ func decodeSpans(body []byte, contentType string) ([]redaction.Span, error) {
 					EndUnixNano:        span.GetEndTimeUnixNano(),
 					Attributes:         attributes,
 					ResourceAttributes: resourceAttributes,
+					DroppedAttribute:   resourceDroppedAttribute || spanDroppedAttribute,
 				})
 			}
 		}
@@ -86,8 +87,13 @@ func normalizeAttributes(attributes map[string]json.RawMessage, span *tracepb.Sp
 		canonical string
 		aliases   []string
 	}{
+		{canonical: "gen_ai.provider.name", aliases: []string{"gen_ai.model.provider", "provider", "gen_ai.system"}},
 		{canonical: "model", aliases: []string{"gen_ai.request.model"}},
 		{canonical: "provider", aliases: []string{"gen_ai.model.provider", "gen_ai.provider.name", "gen_ai.system"}},
+		{canonical: "gen_ai.usage.input_tokens", aliases: []string{"input_tokens"}},
+		{canonical: "gen_ai.usage.output_tokens", aliases: []string{"output_tokens"}},
+		{canonical: "gen_ai.usage.total_tokens", aliases: []string{"total_tokens"}},
+		{canonical: "gen_ai.usage.cost", aliases: []string{"gen_ai.usage.cost_usd", "cost_usd"}},
 		{canonical: "request_id", aliases: []string{"cf-aig-request-id", "cf_aig_request_id"}},
 		{canonical: "env", aliases: []string{"deployment.environment", "deployment.environment.name"}},
 		{canonical: "gateway", aliases: []string{"cf-aig-gateway", "ai_gateway.name"}},
@@ -95,6 +101,7 @@ func normalizeAttributes(attributes map[string]json.RawMessage, span *tracepb.Sp
 		{canonical: "output_tokens", aliases: []string{"gen_ai.usage.output_tokens"}},
 		{canonical: "total_tokens", aliases: []string{"gen_ai.usage.total_tokens"}},
 		{canonical: "cost_usd", aliases: []string{"gen_ai.usage.cost", "gen_ai.usage.cost_usd"}},
+		{canonical: "duration_ms", aliases: []string{"gen_ai.duration_ms"}},
 		{canonical: "status_code", aliases: []string{"http.response.status_code"}},
 	} {
 		if _, ok := attributes[alias.canonical]; ok {
@@ -137,15 +144,20 @@ func spanStatusName(status tracepb.Status_StatusCode) string {
 	}
 }
 
-func attributeMap(attributes []*commonpb.KeyValue) map[string]json.RawMessage {
+func attributeMap(attributes []*commonpb.KeyValue) (map[string]json.RawMessage, bool) {
 	result := make(map[string]json.RawMessage, len(attributes))
+	droppedAttribute := false
 	for _, attribute := range attributes {
 		if attribute == nil || attribute.GetKey() == "" {
 			continue
 		}
+		if _, isBytesValue := attribute.GetValue().GetValue().(*commonpb.AnyValue_BytesValue); isBytesValue {
+			droppedAttribute = true
+			continue
+		}
 		result[attribute.GetKey()] = anyValueJSON(attribute.GetValue())
 	}
-	return result
+	return result, droppedAttribute
 }
 
 func anyValueJSON(value *commonpb.AnyValue) json.RawMessage {

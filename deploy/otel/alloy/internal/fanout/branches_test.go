@@ -42,8 +42,10 @@ func TestFanOut_sends_metrics_before_sampling_and_keeps_branch_local_copies(t *t
 			t.Fatal("Tempo branch dropped graft_ai.request_span marker")
 		}
 	}
-	if _, ok := result.Loki[0].Fields["prompt"]; !ok {
-		t.Fatalf("Loki branch lost redacted prompt")
+	for _, key := range []string{"prompt", "completion"} {
+		if _, ok := result.Loki[0].Fields[key]; ok {
+			t.Fatalf("Loki branch retained %s", key)
+		}
 	}
 	result.Tempo[0].Attributes["model"] = json.RawMessage(`"mutated"`)
 	if strings.Contains(string(trace.Spans[0].Attributes["model"]), "mutated") {

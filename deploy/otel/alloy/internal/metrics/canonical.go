@@ -62,7 +62,7 @@ func (CanonicalMetrics) Normalize(span redaction.RedactedSpan) NormalizedMetrics
 			labels[key] = "unknown"
 		}
 	}
-	duration, hasDuration := firstNumber(span, "duration_ms")
+	duration, hasDuration := firstNumber(span, "duration_ms", "gen_ai.duration_ms")
 	if hasDuration {
 		duration /= 1000
 	} else if span.EndUnixNano >= span.StartUnixNano && span.EndUnixNano > 0 {

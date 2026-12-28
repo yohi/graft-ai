@@ -38,18 +38,23 @@ func TestReceiver_redacts_and_serializes_before_queue_handoff(t *testing.T) {
 	if len(envelope.Spans) != 1 || envelope.Spans[0].TraceID != "00112233445566778899aabbccddeeff" {
 		t.Fatalf("queued redacted spans = %#v", envelope.Spans)
 	}
-	redactedPrompt := string(envelope.Spans[0].Attributes["gen_ai.prompt_json"])
-	if strings.Contains(redactedPrompt, "sk-live-secret") {
-		t.Fatalf("raw credential reached queued redacted span")
+	queued, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !json.Valid(envelope.Spans[0].Attributes["gen_ai.prompt_json"]) {
-		t.Fatalf("queued redacted prompt is invalid JSON: %s", redactedPrompt)
+	if strings.Contains(string(queued), "synthetic-private-") || strings.Contains(string(queued), "sk-live-secret") {
+		t.Fatalf("content or credential reached ingress queue: %s", queued)
 	}
-	if strings.Contains(redactedPrompt, "Bearer prompt-secret") {
-		t.Fatalf("raw credential reached queue: %s", redactedPrompt)
+	for _, key := range []string{"gen_ai.prompt_json", "gen_ai.input.messages"} {
+		if _, ok := envelope.Spans[0].Attributes[key]; ok {
+			t.Fatalf("%s reached ingress queue", key)
+		}
 	}
-	if !strings.Contains(redactedPrompt, "[REDACTED]") {
-		t.Fatalf("redacted marker is missing: %s", redactedPrompt)
+	if envelope.Spans[0].Name != "" || envelope.Spans[0].StatusMessage != "" {
+		t.Fatal("free-form span text reached ingress queue")
+	}
+	if envelope.Spans[0].StatusCode != "ERROR" {
+		t.Fatalf("span status = %q, want ERROR", envelope.Spans[0].StatusCode)
 	}
 }
 
@@ -61,9 +66,18 @@ func redactionPayload(t *testing.T) []byte {
 				Spans: []*tracepb.Span{{
 					TraceId: []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
 					SpanId:  []byte{0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
+					Name:    "synthetic-private-span-name",
+					Status:  &tracepb.Status{Code: tracepb.Status_STATUS_CODE_ERROR, Message: "synthetic-private-status-message"},
+					Events: []*tracepb.Span_Event{{
+						Name: "synthetic-private-event-name",
+						Attributes: []*commonpb.KeyValue{
+							{Key: "message", Value: stringValue("synthetic-private-event-attribute")},
+						},
+					}},
 					Attributes: []*commonpb.KeyValue{
 						{Key: "model", Value: stringValue("llama")},
-						{Key: "gen_ai.prompt_json", Value: stringValue(`{"prompt":"Bearer prompt-secret","key":"sk-live-secret"}`)},
+						{Key: "gen_ai.prompt_json", Value: stringValue(`{"prompt":"synthetic-private-prompt","key":"sk-live-secret"}`)},
+						{Key: "gen_ai.input.messages", Value: stringValue(`[{"content":"synthetic-private-message"}]`)},
 					},
 				}},
 			}},

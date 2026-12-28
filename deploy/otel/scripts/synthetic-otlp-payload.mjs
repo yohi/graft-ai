@@ -26,6 +26,10 @@ export const body = {
                   value: { stringValue: "smoke-model" },
                 },
                 {
+                  key: "gen_ai.response.model",
+                  value: { stringValue: "smoke-response-model" },
+                },
+                {
                   key: "gen_ai.model.provider",
                   value: { stringValue: "smoke-provider" },
                 },

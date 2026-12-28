@@ -67,6 +67,21 @@ otel-validate: otel-node-preflight
 otel-smoke: otel-validate
 	bash deploy/otel/tests/compose-smoke.test.sh
 
+openobserve-up:
+	docker compose -f deploy/otel/docker-compose.yml -f deploy/otel/docker-compose.openobserve.yml --profile openobserve up -d --wait openobserve
+
+openobserve-down:
+	docker compose -f deploy/otel/docker-compose.yml -f deploy/otel/docker-compose.openobserve.yml --profile openobserve down
+
+openobserve-logs:
+	docker compose -f deploy/otel/docker-compose.yml -f deploy/otel/docker-compose.openobserve.yml --profile openobserve logs -f openobserve
+
+openobserve-smoke: otel-validate
+	bash deploy/otel/tests/openobserve-compose-smoke.test.sh
+
+openobserve-status:
+	docker compose -f deploy/otel/docker-compose.yml -f deploy/otel/docker-compose.openobserve.yml --profile openobserve ps
+
 otel-worker-test:
 	cd workers && npm run test:otel
 	cd workers && npm run test:otel:r2

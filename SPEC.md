@@ -180,8 +180,12 @@ UIDs remain unchanged.
 
 #### OTel Worker payload store
 
-The dedicated Worker defaults to `OTEL_PAYLOAD_STORE=d1` and stores redacted
-payloads in the `OTEL_PAYLOAD_D1` D1 database binding. Cloudflare D1 provides
+The dedicated Worker's code defaults to `OTEL_PAYLOAD_STORE=d1` and stores its
+redacted ingress envelope in the `OTEL_PAYLOAD_D1` D1 database binding. Its
+current `redactSpan` masks credential-like values but retains
+`gen_ai.prompt_json` and `gen_ai.completion_json` content when parsing succeeds;
+this is redaction, not body non-persistence. Deployment overrides and current
+live bindings are not established by this source contract. Cloudflare D1 provides
 100,000 writes/day, 5,000,000 reads/day, a 5 GB/account total storage allowance,
 and a 500 MB/database limit, with zero credit card requirement on Workers Free.
 D1 is strongly consistent. For D1 pointers, `queueDeliveryDelaySeconds` returns
@@ -237,6 +241,7 @@ CREATE INDEX IF NOT EXISTS idx_otel_payloads_expires_at ON otel_payloads(expires
 ```
 
 Fields:
+
 - `object_key`: Unique key identifier (e.g. `otel/ingress/<date>/<uuid>.json` or
   `otel/export/<backend>/<date>/<job_id>.json`).
 - `sha256`: Hexadecimal SHA-256 digest of payload `data`.
@@ -301,26 +306,35 @@ not drift between implementations.
 
 **Fail-closed redaction:**
 
-- Redaction runs before any exporter, debug log, durable store, or Queue
-  handoff. It replaces Bearer/Basic/API-key credentials and explicit
-  `secret`/`token`/`password`-like values in `gen_ai.prompt_json`,
-  `gen_ai.completion_json`, `cf-aig-metadata`, and string attributes with
-  `[REDACTED]`.
-- A payload that fails JSON parsing or deterministic redaction is never stored
-  raw; its payload attributes are dropped with `payload_dropped=true` and
-  `payload_drop_reason="redaction_failure"`, while safe metadata is retained.
+- Immediately after authenticated OTLP decoding, and before the in-memory
+  ingress Queue, Alloy drops prompt/completion and content-bearing attributes
+  instead of redacting their contents. This includes known aliases for input
+  and output messages, content, reasoning, tool arguments/results, metadata,
+  and any non-allowlisted attribute. Nested values under an unsupported
+  attribute are dropped with the whole attribute; arrays and maps are not
+  retained as metadata.
+- Span Events and their attributes are not copied into Alloy's internal span
+  representation. Span names are retained only when exactly
+  `cf.aig.request`; other names and every Status message are discarded.
+  Resource attributes use a separate scalar allowlist. Retained identifier
+  strings continue through credential-pattern redaction, and invalid types or
+  values are dropped.
+- `payload_dropped=true` with a low-cardinality reason records an unsafe
+  attribute or free-form text drop. The raw OTLP request exists transiently in
+  receiver memory during authenticated decoding; this contract prevents its
+  content from entering the in-memory Queue, dispatcher retries, backend
+  payloads, or error messages.
+- This is an Alloy ingress guarantee only. It does not establish non-persistence
+  in Cloudflare AI Gateway, the Dedicated OTel Worker, D1, Cloudflare Queues, or
+  other upstream systems; each boundary requires its own verification.
 
 **Spanlogs / Loki payload logs:**
 
 - Loki labels are strictly `model`, `status_code`, `env`, `gateway`;
-  `trace_id`, `request_id`, `provider`, and payload content stay log fields.
-- The serialized UTF-8 line cap is 262,144 bytes (256 KiB). Redaction runs
-  first and size is measured after JSON escaping. On overflow, the truncation
-  budget is split 50:50 between `prompt` and `completion` (100:0 when only one
-  exists), cut at UTF-8 code-point boundaries with the `[TRUNCATED]` suffix
-  inside the budget, preserving identity/numeric fields and setting
-  `payload_truncated=true`. If metadata alone exceeds the cap, payload fields
-  are dropped with reason `line_size`; if the record is still oversized it is
+  `trace_id`, `request_id`, and `provider` are log fields. Prompt and completion
+  fields are not part of the projector's field allowlist and are never emitted.
+- The serialized UTF-8 line cap is 262,144 bytes (256 KiB). Size is measured
+  after JSON escaping. If the safe metadata record exceeds the cap, it is
   dropped and only `otel_spanlogs_dropped_total{reason="line_size_metadata"}`
   is incremented. Drop logs never contain trace IDs, URLs, or payload data.
 - Token and cost fields (`input_tokens`, `output_tokens`, `total_tokens`,
@@ -340,8 +354,8 @@ not drift between implementations.
      parent span ID, regardless of `span.kind`), or
   2. Its `span.kind` is `server` and it is either a root span (no parent span
      ID) or carries a non-empty `request_id`.
-  Among candidates in a trace, the earliest `start_time_unix_nano` wins, with
-  lexicographically lowest `span_id` as the deterministic tie-breaker.
+     Among candidates in a trace, the earliest `start_time_unix_nano` wins, with
+     lexicographically lowest `span_id` as the deterministic tie-breaker.
 
 **Ingress limits and rate limiting:**
 

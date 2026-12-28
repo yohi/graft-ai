@@ -12,7 +12,8 @@ import (
 func main() {
 	projector := spanlogs.NewProjector()
 	reasons := []string{
-		"redaction_failure",
+		"unsafe_attribute_dropped",
+		"unsafe_text_dropped",
 		string(spanlogs.DropReasonNumericFieldInvalid),
 		string(spanlogs.DropReasonLineSize),
 		string(spanlogs.DropReasonLineSizeMetadata),

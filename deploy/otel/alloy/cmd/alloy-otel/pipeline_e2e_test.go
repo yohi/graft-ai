@@ -153,6 +153,7 @@ func pipelineOTLPBody() *collectortracepb.ExportTraceServiceRequest {
 				SpanId:  []byte{0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
 				Name:    "request",
 				Kind:    tracepb.Span_SPAN_KIND_SERVER,
+				Status:  &tracepb.Status{Code: tracepb.Status_STATUS_CODE_ERROR, Message: "synthetic-private-status-message"},
 				Attributes: []*commonpb.KeyValue{
 					{Key: "model", Value: stringAny("llama")},
 					{Key: "provider", Value: stringAny("cloudflare")},
@@ -160,7 +161,16 @@ func pipelineOTLPBody() *collectortracepb.ExportTraceServiceRequest {
 					{Key: "env", Value: stringAny("test")},
 					{Key: "gateway", Value: stringAny("main")},
 					{Key: "request_id", Value: stringAny("request-1")},
-					{Key: "gen_ai.prompt_json", Value: stringAny(`{"prompt":"Bearer prompt-secret","token":"sk-live-secret"}`)},
+					{Key: "gen_ai.provider.name", Value: stringAny("provider-a")},
+					{Key: "gen_ai.request.model", Value: stringAny("request-model")},
+					{Key: "gen_ai.response.model", Value: stringAny("response-model")},
+					{Key: "gen_ai.operation.name", Value: stringAny("chat")},
+					{Key: "gen_ai.usage.input_tokens", Value: intAny(12)},
+					{Key: "gen_ai.usage.output_tokens", Value: intAny(8)},
+					{Key: "gen_ai.usage.total_tokens", Value: intAny(20)},
+					{Key: "gen_ai.usage.cost", Value: intAny(3)},
+					{Key: "gen_ai.prompt_json", Value: stringAny(`{"prompt":"synthetic-private-prompt","token":"sk-live-secret"}`)},
+					{Key: "gen_ai.input.messages", Value: stringAny(`[{"content":"synthetic-private-message"}]`)},
 				},
 			},
 			{
@@ -194,8 +204,36 @@ func assertPipelineTempo(t *testing.T, output pipelineOutput) {
 	if got := len(payload.GetResourceSpans()[0].GetScopeSpans()[0].GetSpans()); got != 2 {
 		t.Fatalf("Tempo spans = %d, want 2", got)
 	}
-	if bytes.Contains(output.body, []byte("prompt-secret")) || bytes.Contains(output.body, []byte("sk-live-secret")) {
-		t.Fatal("Tempo payload contains credential-like payload")
+	if bytes.Contains(output.body, []byte("synthetic-private-")) || bytes.Contains(output.body, []byte("sk-live-secret")) {
+		t.Fatal("Tempo payload contains private content")
+	}
+	span := payload.GetResourceSpans()[0].GetScopeSpans()[0].GetSpans()[0]
+	if span.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR || span.GetStatus().GetMessage() != "" {
+		t.Fatalf("Tempo status = %#v, want ERROR without a message", span.GetStatus())
+	}
+	attributes := map[string]*commonpb.AnyValue{}
+	for _, attribute := range span.GetAttributes() {
+		attributes[attribute.GetKey()] = attribute.GetValue()
+	}
+	for key, want := range map[string]string{
+		"gen_ai.provider.name":  "provider-a",
+		"gen_ai.request.model":  "request-model",
+		"gen_ai.response.model": "response-model",
+		"gen_ai.operation.name": "chat",
+	} {
+		if got := attributes[key].GetStringValue(); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	for key, want := range map[string]int64{
+		"gen_ai.usage.input_tokens":  12,
+		"gen_ai.usage.output_tokens": 8,
+		"gen_ai.usage.total_tokens":  20,
+		"gen_ai.usage.cost":          3,
+	} {
+		if got := attributes[key].GetIntValue(); got != want {
+			t.Errorf("%s = %d, want %d", key, got, want)
+		}
 	}
 }
 
@@ -217,8 +255,8 @@ func assertPipelineLoki(t *testing.T, output pipelineOutput) {
 		t.Fatalf("Loki streams = %#v", payload.Streams)
 	}
 	line := payload.Streams[0].Values[0][1]
-	if !bytes.Contains([]byte(line), []byte("[REDACTED]")) || bytes.Contains([]byte(line), []byte("sk-live-secret")) {
-		t.Fatalf("Loki line did not preserve safe redaction: %s", line)
+	if bytes.Contains([]byte(line), []byte("synthetic-private-")) || bytes.Contains([]byte(line), []byte("sk-live-secret")) {
+		t.Fatalf("Loki line contains private content: %s", line)
 	}
 	for _, label := range []string{"model", "status_code", "env", "gateway"} {
 		if _, ok := payload.Streams[0].Stream[label]; !ok {

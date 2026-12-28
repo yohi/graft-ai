@@ -33,26 +33,26 @@ UI は `http://127.0.0.1:5080` です。ログイン情報は
 
 どちらのコマンドも繰り返し実行できます。認証情報は出力しません。
 
-| `deploy/otel/secrets/` のファイル | 内容 | 利用元 |
-| --- | --- | --- |
-| `openobserve.env` | Root ログイン（初回のみ生成し、上書きしない） | OpenObserve、セットアップ |
-| `openobserve-alloy.env` | Alloy の `Authorization` ヘッダーのみ | Alloy |
-| `openobserve-alloy.env.previous` | 直前に置き換えたヘッダー | なし |
+| `deploy/otel/secrets/` のファイル | 内容                                          | 利用元                    |
+| --------------------------------- | --------------------------------------------- | ------------------------- |
+| `openobserve.env`                 | Root ログイン（初回のみ生成し、上書きしない） | OpenObserve、セットアップ |
+| `openobserve-alloy.env`           | Alloy の `Authorization` ヘッダーのみ         | Alloy                     |
+| `openobserve-alloy.env.previous`  | 直前に置き換えたヘッダー                      | なし                      |
 
 Root のメールアドレスを指定する場合は、初回の `openobserve-up` の前に
 `OPENOBSERVE_ROOT_EMAIL` を設定します。
 
 ## 有効化・無効化・起動・停止
 
-| 操作 | コマンド |
-| --- | --- |
-| 配送の有効化 | `make openobserve-enable` |
-| 配送の無効化 | `make openobserve-disable` |
-| OpenObserve の起動 | `make openobserve-up` |
-| OpenObserve コンテナのみ停止・削除 | `make openobserve-down` |
-| 状態確認 | `make openobserve-status` |
-| OpenObserve のログ追跡 | `make openobserve-logs` |
-| 隔離した E2E テスト | `make openobserve-smoke` |
+| 操作                               | コマンド                   |
+| ---------------------------------- | -------------------------- |
+| 配送の有効化                       | `make openobserve-enable`  |
+| 配送の無効化                       | `make openobserve-disable` |
+| OpenObserve の起動                 | `make openobserve-up`      |
+| OpenObserve コンテナのみ停止・削除 | `make openobserve-down`    |
+| 状態確認                           | `make openobserve-status`  |
+| OpenObserve のログ追跡             | `make openobserve-logs`    |
+| 隔離した E2E テスト                | `make openobserve-smoke`   |
 
 利用をやめる場合は、先に配送を無効化してから停止します。配送が有効なまま
 停止すると、Alloy は OpenObserve 向けデータの再試行と破棄を続けます。
@@ -69,26 +69,43 @@ Root のメールアドレスを指定する場合は、初回の `openobserve-u
 
 OpenObserve 配送は opt-in です。3 つのendpoint変数が未設定の場合、Alloyは
 OpenObserve配送先を作りません。配送するのは既存pipelineと同じredaction・許可
-リスト適用後のデータです。TraceとLogは既存samplerを共有し、Metricsは既存の
-sampling非依存集計を維持します。追加のpayload fieldは有効化できません。
+リスト適用後のデータです。認証済みOTLPデータはdecode直後、Alloyのメモリ内
+受信Queueへ入る前に安全化します。Prompt／Completion、message／content、reasoning、
+tool arguments／results、metadata、未知の属性はmaskせず削除します。Span Eventと
+その属性は内部表現へコピーしません。Span nameは完全一致の`cf.aig.request`だけを
+残し、Status messageはすべて破棄します。TraceとLogは既存samplerを共有し、Metricsは
+既存のsampling非依存集計を維持します。
+
+この保証の開始点はAlloyの受信境界です。Alloyへ届く前のCloudflare AI Gateway、
+Dedicated OTel Worker、D1、Cloudflare Queueで本文が保存されないことは、このローカル
+統合では確認・保証しません。Alloy側の保証から上流の本文非保存を推定しないでください。
+Repository内のDedicated OTel Workerは、credentialをmaskした後もingress本文を保持し、
+そのenvelopeを設定済みpayload store（コード上の既定値はD1）へ書き込みます。
+これは実運用設定を示すものではありませんが、別途変更・検証するまでは、この経路を本文
+非保存として扱えないことを示します。
 
 TracesとMetricsはOTLP/HTTP protobufを使います。Logsは既存Loki push形式を使い、
 `graft_ai_llm_logs` streamへ `model`、`status_code`、`env`、`gateway` labelを
 付けます。OpenObserveには独立したメモリ内backend queueがあります。Tempo、Loki、
 Prometheusのqueueと配送先は独立したままで、Alloy再起動後のqueue保持はありません。
 
+OTLP入力に存在する場合、Alloy Trace allowlistはscalarのGenAI provider、request／
+response model、operation、token usage、cost属性を保持できます。Request modelを
+Response modelとして補完しません。不明な値は生成せず、OpenObserveのmodel pricing取得は
+無効のままです。
+
 ### 設定値
 
 シェルで export するか、`make` に渡してください。Credential 生成スクリプトは
 `deploy/otel/.env` を読みません。
 
-| 変数 | 既定値 |
-| --- | --- |
-| `OPENOBSERVE_HTTP_PORT` | `5080`（`127.0.0.1` にバインド） |
-| `OPENOBSERVE_ORG` | `default` |
-| `OPENOBSERVE_CPU_LIMIT` / `OPENOBSERVE_MEMORY_LIMIT` | `1.0` / `2G` |
-| `OPENOBSERVE_TOKEN_NAME` | `graft-ai-alloy` |
-| `OTEL_COMPOSE_FLAGS` | 空。下記の override などの追加 Compose ファイル |
+| 変数                                                 | 既定値                                          |
+| ---------------------------------------------------- | ----------------------------------------------- |
+| `OPENOBSERVE_HTTP_PORT`                              | `5080`（`127.0.0.1` にバインド）                |
+| `OPENOBSERVE_ORG`                                    | `default`                                       |
+| `OPENOBSERVE_CPU_LIMIT` / `OPENOBSERVE_MEMORY_LIMIT` | `1.0` / `2G`                                    |
+| `OPENOBSERVE_TOKEN_NAME`                             | `graft-ai-alloy`                                |
+| `OTEL_COMPOSE_FLAGS`                                 | 空。下記の override などの追加 Compose ファイル |
 
 ### サブネットの競合
 
@@ -128,13 +145,13 @@ UI で `deploy/otel/openobserve/dashboards/llm-overview.json` を取り込みま
 
 30 秒ごとに自動更新し、直近 1 時間を表示します。
 
-| パネル | データと意味 |
-| --- | --- |
-| Traces、Logs | 時間区間ごとの件数 |
-| Requests and HTTP errors | Metrics。エラーは HTTP 4xx と 5xx |
-| Request latency | request span の P50 と P95 |
-| Services | `service.name` ごとの Trace 数、Span 数、エラー Span 数、最終観測時刻 |
-| Span names | Span 名ごとの件数、エラー数、処理時間 |
+| パネル                   | データと意味                                                          |
+| ------------------------ | --------------------------------------------------------------------- |
+| Traces、Logs             | 時間区間ごとの件数                                                    |
+| Requests and HTTP errors | Metrics。エラーは HTTP 4xx と 5xx                                     |
+| Request latency          | request span の P50 と P95                                            |
+| Services                 | `service.name` ごとの Trace 数、Span 数、エラー Span 数、最終観測時刻 |
+| Span names               | Span 名ごとの件数、エラー数、処理時間                                 |
 
 Trace を元にするパネルは、サンプリングされた Trace のみが対象です
 （`OTEL_SAMPLING_RATE`）。対象の stream にデータが届くまで、パネルはエラーを
@@ -188,10 +205,10 @@ curl -fsS -u '<root e-mail>' -X PATCH \
 通常運用では、OpenObserve に外向きの接続は不要です。Compose で次を設定して
 います。
 
-| 設定 | 未設定の場合の通信 |
-| --- | --- |
-| `ZO_TELEMETRY=false` | `e1.zinclabs.dev` への利用状況テレメトリー |
-| `ZO_MMDB_DISABLE_DOWNLOAD=true` | `geoip.zinclabs.dev` の GeoIP データ確認と取得 |
+| 設定                             | 未設定の場合の通信                                                   |
+| -------------------------------- | -------------------------------------------------------------------- |
+| `ZO_TELEMETRY=false`             | `e1.zinclabs.dev` への利用状況テレメトリー                           |
+| `ZO_MMDB_DISABLE_DOWNLOAD=true`  | `geoip.zinclabs.dev` の GeoIP データ確認と取得                       |
 | `ZO_MODEL_PRICING_ENABLED=false` | 起動時と 6 時間ごとの `raw.githubusercontent.com` のモデル価格表取得 |
 
 下の 2 つはテレメトリー内容を含まない単純な `GET` ですが、ホストの IP
@@ -202,15 +219,15 @@ curl -fsS -u '<root e-mail>' -X PATCH \
 
 ## 障害の切り分け
 
-| 症状 | 確認内容 |
-| --- | --- |
-| 何も届かない | `docker compose -f deploy/otel/docker-compose.yml logs alloy` で `backend request failed backend=openobserve-…` を確認 |
-| 原因別の失敗数 | Grafana から Prometheus の `otel_backend_export_failures_total`（`backend`、`status_class`） |
-| `status=401` | `make openobserve-enable` を実行。無効化した token は上記を参照 |
-| `Root login was rejected` | `openobserve.env` が Volume と一致しないため、元のファイルを復元 |
+| 症状                               | 確認内容                                                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 何も届かない                       | `docker compose -f deploy/otel/docker-compose.yml logs alloy` で `backend request failed backend=openobserve-…` を確認                |
+| 原因別の失敗数                     | Grafana から Prometheus の `otel_backend_export_failures_total`（`backend`、`status_class`）                                          |
+| `status=401`                       | `make openobserve-enable` を実行。無効化した token は上記を参照                                                                       |
+| `Root login was rejected`          | `openobserve.env` が Volume と一致しないため、元のファイルを復元                                                                      |
 | 実行ごとに結果が変わる、時々 `401` | 2 つのスタックが Docker ネットワークを共有し、`alloy` や `openobserve` がどちらにも解決されている。スタックごとにネットワークを分ける |
-| `Pool overlaps` | サブネットの競合を参照 |
-| パネルが空 | 時間範囲、サンプリング、配送が有効かを確認 |
+| `Pool overlaps`                    | サブネットの競合を参照                                                                                                                |
+| パネルが空                         | 時間範囲、サンプリング、配送が有効かを確認                                                                                            |
 
 `make openobserve-smoke` は実行ごとに専用Compose project、ネットワーク、Volume、
 一時的な認証情報を作ります。起動を試みた後は、その実行が所有するprojectだけを

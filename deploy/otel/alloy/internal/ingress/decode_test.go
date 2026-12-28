@@ -102,8 +102,14 @@ func TestDecodeSpans_normalizes_proto_request_fields_for_selector(t *testing.T) 
 
 func TestDecodeSpans_normalizesCloudflareGenAIProvider(t *testing.T) {
 	payload := requestSpanOTLPBody(t, []*commonpb.KeyValue{
-		stringAttribute("gen_ai.request.model", "gpt-4o-mini"),
-		stringAttribute("gen_ai.model.provider", "openai"),
+		stringAttribute("gen_ai.request.model", "request-model"),
+		stringAttribute("gen_ai.response.model", "response-model"),
+		stringAttribute("gen_ai.model.provider", "provider-a"),
+		stringAttribute("gen_ai.operation.name", "chat"),
+		intAttribute("gen_ai.usage.input_tokens", 12),
+		intAttribute("gen_ai.usage.output_tokens", 8),
+		intAttribute("gen_ai.usage.total_tokens", 20),
+		intAttribute("gen_ai.usage.cost", 3),
 		intAttribute("http.response.status_code", 200),
 		stringAttribute("gateway", "main"),
 		stringAttribute("env", "prod"),
@@ -114,15 +120,77 @@ func TestDecodeSpans_normalizesCloudflareGenAIProvider(t *testing.T) {
 		t.Fatalf("decodeSpans() error = %v", err)
 	}
 	for key, want := range map[string]string{
-		"model":       `"gpt-4o-mini"`,
-		"provider":    `"openai"`,
-		"status_code": "200",
-		"gateway":     `"main"`,
-		"env":         `"prod"`,
+		"model":                 `"request-model"`,
+		"provider":              `"provider-a"`,
+		"gen_ai.provider.name":  `"provider-a"`,
+		"gen_ai.request.model":  `"request-model"`,
+		"gen_ai.response.model": `"response-model"`,
+		"gen_ai.operation.name": `"chat"`,
+		"input_tokens":          "12",
+		"output_tokens":         "8",
+		"total_tokens":          "20",
+		"cost_usd":              "3",
+		"status_code":           "200",
+		"gateway":               `"main"`,
+		"env":                   `"prod"`,
 	} {
 		if got := string(spans[0].Attributes[key]); got != want {
 			t.Fatalf("%s = %s, want %s", key, got, want)
 		}
+	}
+	if _, ok := spans[0].Attributes["gen_ai.response.model"]; !ok {
+		t.Fatal("response model was not preserved independently")
+	}
+	if got := string(spans[0].Attributes["gen_ai.response.model"]); got != `"response-model"` {
+		t.Fatalf("response model = %s, want response-model", got)
+	}
+}
+
+func TestDecodeSpans_does_not_infer_response_model_from_request_model(t *testing.T) {
+	payload := requestSpanOTLPBody(t, []*commonpb.KeyValue{
+		stringAttribute("gen_ai.request.model", "request-model"),
+	})
+
+	spans, err := decodeSpans(payload, "application/x-protobuf")
+	if err != nil {
+		t.Fatalf("decodeSpans() error = %v", err)
+	}
+	if _, ok := spans[0].Attributes["gen_ai.response.model"]; ok {
+		t.Fatal("response model was synthesized from request model")
+	}
+}
+
+func TestDecodeSpans_normalizes_legacy_safe_usage_for_genai_consumers(t *testing.T) {
+	payload := requestSpanOTLPBody(t, []*commonpb.KeyValue{
+		stringAttribute("provider", "provider-a"),
+		intAttribute("input_tokens", 12),
+		intAttribute("output_tokens", 8),
+		intAttribute("total_tokens", 20),
+		intAttribute("cost_usd", 3),
+	})
+
+	spans, err := decodeSpans(payload, "application/x-protobuf")
+	if err != nil {
+		t.Fatalf("decodeSpans() error = %v", err)
+	}
+	for key, want := range map[string]string{
+		"provider":                   `"provider-a"`,
+		"gen_ai.provider.name":       `"provider-a"`,
+		"input_tokens":               "12",
+		"gen_ai.usage.input_tokens":  "12",
+		"output_tokens":              "8",
+		"gen_ai.usage.output_tokens": "8",
+		"total_tokens":               "20",
+		"gen_ai.usage.total_tokens":  "20",
+		"cost_usd":                   "3",
+		"gen_ai.usage.cost":          "3",
+	} {
+		if got := string(spans[0].Attributes[key]); got != want {
+			t.Errorf("%s = %s, want %s", key, got, want)
+		}
+	}
+	if _, ok := spans[0].Attributes["gen_ai.response.model"]; ok {
+		t.Fatal("response model was inferred from legacy model absence")
 	}
 }
 

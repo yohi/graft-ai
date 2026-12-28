@@ -6,102 +6,35 @@ import (
 	"testing"
 )
 
-func TestRedactor_masks_credentials_in_nested_payloads_and_attributes(t *testing.T) {
-	span := Span{
-		TraceID: "00112233445566778899aabbccddeeff",
-		SpanID:  "0112233445566778",
-		Attributes: map[string]json.RawMessage{
-			"gen_ai.prompt_json": rawJSON(t, `{"prompt":"ordinary prompt\nwith \"quotes\"","nested":{"api_key":"sk-live-secret"}}`),
-			"password":           rawJSON(t, `"plain-secret"`),
-			"safe":               rawJSON(t, `"keep whitespace   and newline\n"`),
-		},
-		ResourceAttributes: map[string]json.RawMessage{
-			"authorization": rawJSON(t, `"Bearer resource-secret"`),
-			"service.name":  rawJSON(t, `"gateway"`),
-		},
-	}
-
-	redacted, status := NewRedactor().Redact(span)
-	if status.PayloadDropped {
-		t.Fatalf("payload dropped: %#v", status)
-	}
-	prompt := string(redacted.Attributes["gen_ai.prompt_json"])
-	if strings.Contains(prompt, "sk-live-secret") || !strings.Contains(prompt, "[REDACTED]") {
-		t.Fatalf("prompt redaction = %s", prompt)
-	}
-	if got := string(redacted.Attributes["password"]); got != `"[REDACTED]"` {
-		t.Fatalf("explicit secret attribute = %s, want redacted", got)
-	}
-	if got := string(redacted.Attributes["safe"]); got != `"keep whitespace   and newline\n"` {
-		t.Fatalf("safe attribute changed = %s", got)
-	}
-	if got := string(redacted.ResourceAttributes["authorization"]); got != `"[REDACTED]"` {
-		t.Fatalf("resource authorization = %s, want redacted", got)
-	}
-	if got := string(redacted.ResourceAttributes["service.name"]); got != `"gateway"` {
-		t.Fatalf("safe resource attribute = %s", got)
+func TestRedactor_drops_payload_regardless_of_validity_and_preserves_safe_metadata(t *testing.T) {
+	for _, payload := range []json.RawMessage{
+		rawJSON(t, `{"prompt":"private text","nested":{"api_key":"sk-live-secret"}}`),
+		json.RawMessage(`{"unclosed":`),
+	} {
+		span := Span{Attributes: map[string]json.RawMessage{
+			PromptAttribute: payload,
+			"model":         rawJSON(t, `"llama"`),
+		}}
+		redacted, status := NewRedactor().Redact(span)
+		if !status.PayloadDropped {
+			t.Fatal("payload attribute was not reported as dropped")
+		}
+		if _, ok := redacted.Attributes[PromptAttribute]; ok {
+			t.Fatal("payload attribute survived redaction")
+		}
+		if got := string(redacted.Attributes["model"]); got != `"llama"` {
+			t.Fatalf("safe metadata = %s, want llama", got)
+		}
 	}
 }
 
-func TestRedactor_masks_known_credential_patterns_without_dropping_prompt(t *testing.T) {
-	patterns := []string{
-		"Authorization: Bearer bearer-secret",
-		"Authorization: Basic basic-secret",
-		"sk-proj-api-secret",
-		"AKIAIOSFODNN7EXAMPLE",
-		"api_key=api-secret",
-	}
-	for _, pattern := range patterns {
-		t.Run(pattern, func(t *testing.T) {
-			span := Span{Attributes: map[string]json.RawMessage{
-				"gen_ai.prompt_json": rawJSON(t, `{"text":"`+pattern+`"}`),
-			}}
-			redacted, status := NewRedactor().Redact(span)
-			if status.PayloadDropped {
-				t.Fatalf("credential-like prompt was dropped: %#v", status)
-			}
-			value := string(redacted.Attributes["gen_ai.prompt_json"])
-			if strings.Contains(value, pattern) || !strings.Contains(value, "[REDACTED]") {
-				t.Fatalf("pattern was not redacted: %s", value)
-			}
-		})
-	}
-}
-
-func TestRedactor_drops_only_malformed_payload_attributes(t *testing.T) {
-	span := Span{
-		Attributes: map[string]json.RawMessage{
-			"gen_ai.prompt_json": json.RawMessage(`{"unclosed":`),
-			"model":              rawJSON(t, `"llama"`),
-		},
-	}
-
-	redacted, status := NewRedactor().Redact(span)
-	if !status.PayloadDropped || status.PayloadDropReason != "redaction_failure" {
-		t.Fatalf("status = %#v, want redaction_failure", status)
-	}
-	if _, ok := redacted.Attributes["gen_ai.prompt_json"]; ok {
-		t.Fatalf("malformed payload was preserved")
-	}
-	if got := string(redacted.Attributes["model"]); got != `"llama"` {
-		t.Fatalf("safe metadata = %s", got)
-	}
-}
-
-func TestRedactor_preserves_plain_text_payload_encoded_as_json_string(t *testing.T) {
-	span := Span{
-		Attributes: map[string]json.RawMessage{
-			"gen_ai.prompt_json": rawJSON(t, `"Authorization: Bearer plain-text-secret"`),
-		},
-	}
-
-	redacted, status := NewRedactor().Redact(span)
-	if status.PayloadDropped {
-		t.Fatalf("plain-text payload was dropped: %#v", status)
-	}
-	value := string(redacted.Attributes["gen_ai.prompt_json"])
-	if strings.Contains(value, "plain-text-secret") || !strings.Contains(value, "[REDACTED]") {
-		t.Fatalf("plain-text payload was not redacted: %s", value)
+func TestRedactor_keeps_existing_credential_masking_for_allowlisted_identifiers(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"request_id": rawJSON(t, `"sk-proj-api-secret"`),
+	}}
+	redacted, _ := NewRedactor().Redact(span)
+	if got := string(redacted.Attributes["request_id"]); got != `"[REDACTED]"` {
+		t.Fatalf("request ID credential = %s, want redacted", got)
 	}
 }
 
@@ -127,25 +60,77 @@ func TestRedactor_preserves_safe_numeric_usage_metadata(t *testing.T) {
 	}
 }
 
+func TestRedactor_drops_content_aliases_unknown_attributes_and_text_bypasses(t *testing.T) {
+	const body = "synthetic-private-body-7c3d"
+	span := Span{
+		Name:          body,
+		StatusMessage: body,
+		Attributes: map[string]json.RawMessage{
+			"gen_ai.prompt_json":        rawJSON(t, `{"messages":[{"content":"`+body+`"}]}`),
+			"gen_ai.input.messages":     rawJSON(t, `[{"role":"user","content":"`+body+`"}]`),
+			"system_prompt":             rawJSON(t, `"`+body+`"`),
+			"gen_ai.reasoning":          rawJSON(t, `"`+body+`"`),
+			"llm.output_messages":       rawJSON(t, `[{"content":"`+body+`"}]`),
+			"tool.arguments":            rawJSON(t, `{"query":"`+body+`"}`),
+			"tool.result":               rawJSON(t, `"`+body+`"`),
+			"custom.unknown.attribute":  rawJSON(t, `"`+body+`"`),
+			"input_tokens":              rawJSON(t, `"not-numeric-private-text"`),
+			"gen_ai.provider.name":      rawJSON(t, `"provider-a"`),
+			"gen_ai.request.model":      rawJSON(t, `"model-a"`),
+			"gen_ai.response.model":     rawJSON(t, `"model-b"`),
+			"gen_ai.operation.name":     rawJSON(t, `"chat"`),
+			"gen_ai.usage.input_tokens": rawJSON(t, `12`),
+		},
+		ResourceAttributes: map[string]json.RawMessage{
+			"service.name": rawJSON(t, `"gateway"`),
+			"prompt":       rawJSON(t, `"`+body+`"`),
+			"unknown":      rawJSON(t, `"`+body+`"`),
+		},
+	}
+
+	redacted, _ := NewRedactor().Redact(span)
+	encoded, err := json.Marshal(redacted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), body) {
+		t.Fatalf("content survived redaction: %s", encoded)
+	}
+	if redacted.Name != "" || redacted.StatusMessage != "" {
+		t.Fatalf("free-form span text survived redaction: name=%q status=%q", redacted.Name, redacted.StatusMessage)
+	}
+	for _, key := range []string{"gen_ai.prompt_json", "gen_ai.input.messages", "system_prompt", "gen_ai.reasoning", "llm.output_messages", "tool.arguments", "tool.result", "custom.unknown.attribute", "input_tokens"} {
+		if _, ok := redacted.Attributes[key]; ok {
+			t.Errorf("unsafe attribute %q survived redaction", key)
+		}
+	}
+	for _, key := range []string{"prompt", "unknown"} {
+		if _, ok := redacted.ResourceAttributes[key]; ok {
+			t.Errorf("unsafe resource attribute %q survived redaction", key)
+		}
+	}
+	for key, want := range map[string]string{
+		"gen_ai.provider.name":  `"provider-a"`,
+		"gen_ai.request.model":  `"model-a"`,
+		"gen_ai.response.model": `"model-b"`,
+		"gen_ai.operation.name": `"chat"`,
+	} {
+		if got := string(redacted.Attributes[key]); got != want {
+			t.Errorf("%s = %s, want %s", key, got, want)
+		}
+	}
+	if got := string(redacted.Attributes["gen_ai.usage.input_tokens"]); got != "12" {
+		t.Errorf("input tokens = %s, want 12", got)
+	}
+	if got := string(redacted.ResourceAttributes["service.name"]); got != `"gateway"` {
+		t.Errorf("service.name = %s, want gateway", got)
+	}
+}
+
 func rawJSON(t *testing.T, value string) json.RawMessage {
 	t.Helper()
 	if !json.Valid([]byte(value)) {
 		t.Fatalf("invalid test JSON: %s", value)
 	}
 	return json.RawMessage(value)
-}
-
-func TestRedactor_rejects_deeply_nested_payload(t *testing.T) {
-	deep := []byte(`{"a":` + strings.Repeat(`{"b":`, maxJSONDepth+1) + `null` + strings.Repeat(`}`, maxJSONDepth+1) + `}`)
-	span := Span{Attributes: map[string]json.RawMessage{
-		"gen_ai.prompt_json": deep,
-	}}
-
-	redacted, status := NewRedactor().Redact(span)
-	if !status.PayloadDropped || status.PayloadDropReason != "redaction_failure" {
-		t.Fatalf("status = %#v, want redaction_failure", status)
-	}
-	if _, ok := redacted.Attributes["gen_ai.prompt_json"]; ok {
-		t.Fatalf("deeply nested payload was preserved")
-	}
 }

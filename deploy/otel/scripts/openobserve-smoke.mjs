@@ -148,15 +148,29 @@ async function runSmokeTest() {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(
-        searchBody("traces", `SELECT * FROM default WHERE trace_id = '${traceIdHex}'`),
+        searchBody(
+          "traces",
+          `SELECT * FROM default WHERE trace_id = '${traceIdHex}' AND gen_ai_response_model = 'smoke-response-model'`,
+        ),
       ),
     },
     "OpenObserve traces",
-    (json) => json?.hits?.some((hit) => hit.trace_id === traceIdHex),
+    (json) =>
+      json?.hits?.some(
+        (hit) =>
+          hit.trace_id === traceIdHex &&
+          hit.gen_ai_response_model === "smoke-response-model" &&
+          !JSON.stringify(hit).includes("sk-live-smoke"),
+      ),
     40,
     2_000,
   );
-  const trace = traces.hits.find((hit) => hit.trace_id === traceIdHex);
+  const trace = traces.hits.find(
+    (hit) =>
+      hit.trace_id === traceIdHex &&
+      hit.gen_ai_response_model === "smoke-response-model" &&
+      !JSON.stringify(hit).includes("sk-live-smoke"),
+  );
   if (!trace) {
     throw new Error("Expected trace not found in OpenObserve");
   }
@@ -179,7 +193,7 @@ async function runSmokeTest() {
         const message = hit.message || "";
         return (
           message.includes(traceIdHex) &&
-          message.includes("[REDACTED]") &&
+          message.includes('"payload_dropped":true') &&
           !message.includes("sk-live-smoke")
         );
       }),
@@ -190,7 +204,7 @@ async function runSmokeTest() {
     const message = hit.message || "";
     return (
       message.includes(traceIdHex) &&
-      message.includes("[REDACTED]") &&
+      message.includes('"payload_dropped":true') &&
       !message.includes("sk-live-smoke")
     );
   });

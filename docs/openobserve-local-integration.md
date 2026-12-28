@@ -152,6 +152,10 @@ only the optional OpenObserve destinations when the token authorization or an
 optional endpoint is missing or malformed; Tempo, Loki and Prometheus remain
 configured.
 
+Setup, smoke, and Alloy's OpenObserve clients ignore proxy environment/configuration
+and do not follow redirects. This constrains these requests only; it is not a
+process-wide or container-wide egress-isolation guarantee.
+
 OpenObserve also creates an enabled token named `default`, which graft-ai does
 not use. Disable it the same way if nothing else needs it.
 

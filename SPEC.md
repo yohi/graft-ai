@@ -437,9 +437,13 @@ not drift between implementations.
 - Alloy uses an organization ingestion token (`o2oi_` token value with a
   non-email token name in Basic auth), not a root login or user/service-account
   credential. Root credentials are limited to local setup and smoke searches.
-  Setup and smoke HTTP requests are loopback-only. OpenObserve is bound to
-  loopback and MUST NOT be exposed through Cloudflare Tunnel or another public
-  route; no production deployment is authorized by this local integration.
+  Setup and smoke HTTP requests are loopback-only. Setup, smoke and Alloy's
+  OpenObserve HTTP clients MUST bypass proxy environment/configuration and MUST
+  reject redirects; a 3xx response is not successful delivery. These client
+  constraints do not claim process-wide or container-wide egress isolation.
+  OpenObserve is bound to loopback and MUST NOT be exposed through Cloudflare
+  Tunnel or another public route; no production deployment is authorized by this
+  local integration.
 - Compose currently sets `ZO_COMPACT_DATA_RETENTION_DAYS=30`. Actual payload
   retention has not been verified, and no Owner approval record for a 30-day
   payload-retention exception is present in the reviewed repository evidence.

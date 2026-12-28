@@ -65,7 +65,7 @@ wait_for_openobserve() {
   echo "Waiting for OpenObserve to become ready..."
   local deadline=$((SECONDS + 120))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    if curl -sf "${openobserve_url}/healthz" >/dev/null 2>&1; then
+    if curl -q --proxy '' --noproxy '*' -sf "${openobserve_url}/healthz" >/dev/null 2>&1; then
       echo "OpenObserve /healthz ready"
       return 0
     fi
@@ -80,7 +80,7 @@ provision_ingestion_token() {
   local token_name
   token_name="graft-ai-alloy-smoke-$(date +%s)-$(openssl rand -hex 4)"
   local create_response
-  create_response="$(curl -sS -X POST \
+  create_response="$(curl -q --proxy '' --noproxy '*' -sS -X POST \
     "${openobserve_url}/api/default/ingestion-tokens" \
     -H "Authorization: Basic ${root_basic}" \
     -H "Content-Type: application/json" \
@@ -109,7 +109,7 @@ provision_ingestion_token() {
   local deadline=$((SECONDS + 120))
   while [ "$SECONDS" -lt "$deadline" ]; do
     local status
-    status="$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+    status="$(curl -q --proxy '' --noproxy '*' -s -o /dev/null -w "%{http_code}" -X POST \
       "${openobserve_url}/api/default/v1/traces" \
       -H "Authorization: ${openobserve_auth}" \
       -H "Content-Type: application/json" \

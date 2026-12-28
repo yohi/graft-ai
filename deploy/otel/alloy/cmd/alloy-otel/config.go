@@ -137,7 +137,8 @@ func validOpenObserveIngestionAuthorization(value string) bool {
 		return false
 	}
 	username, token, ok := strings.Cut(string(decoded), ":")
-	if !ok || username == "" || token == "" || !strings.HasPrefix(token, "o2oi_") {
+	if !ok || len(username) == 0 || len(username) > 256 ||
+		len(token) != len("o2oi_")+32 || !strings.HasPrefix(token, "o2oi_") {
 		return false
 	}
 	for _, character := range username {
@@ -145,6 +146,13 @@ func validOpenObserveIngestionAuthorization(value string) bool {
 			!(character >= 'A' && character <= 'Z') &&
 			!(character >= '0' && character <= '9') &&
 			character != '-' && character != '_' {
+			return false
+		}
+	}
+	for _, character := range token[len("o2oi_"):] {
+		if !(character >= 'a' && character <= 'z') &&
+			!(character >= 'A' && character <= 'Z') &&
+			!(character >= '0' && character <= '9') {
 			return false
 		}
 	}

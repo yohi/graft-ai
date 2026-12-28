@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 const root = resolve(import.meta.dirname, "..");
 const script = join(root, "deploy/otel/scripts/prepare-openobserve-credentials.sh");
 const basic = (user, pass) => `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
+const tokenValue = (fill = "a") => `o2oi_${fill.repeat(32)}`;
 
 function tempSecrets(t) {
   const dir = mkdtempSync(join(tmpdir(), "oo-secrets-"));
@@ -20,7 +21,7 @@ function tempSecrets(t) {
   return dir;
 }
 
-async function fakeOpenObserve(t, tokens = []) {
+async function fakeOpenObserve(t, tokens = [], options = {}) {
   const state = { tokens, creates: 0 };
   const server = createServer((request, response) => {
     let body = "";
@@ -31,6 +32,14 @@ async function fakeOpenObserve(t, tokens = []) {
         response.end(JSON.stringify(value));
       };
       const auth = request.headers.authorization ?? "";
+      if (
+        request.url === "/api/default/ingestion-tokens" &&
+        request.method === "GET" &&
+        options.tokenListRedirect
+      ) {
+        response.writeHead(302, { Location: options.tokenListRedirect });
+        return response.end();
+      }
       if (request.url === "/healthz") return reply(200, { status: "ok" });
       if (request.url === "/api/default/v1/traces") {
         const ok = state.tokens.some((k) => k.enabled && auth === basic(k.name, k.token));
@@ -40,7 +49,11 @@ async function fakeOpenObserve(t, tokens = []) {
         if (!auth.startsWith("Basic ")) return reply(401, {});
         if (request.method === "GET") return reply(200, { data: state.tokens });
         const { name } = JSON.parse(body);
-        const created = { name, token: `o2oi_created_${++state.creates}`, enabled: true };
+        const created = {
+          name,
+          token: options.createdToken ?? tokenValue(String(++state.creates)),
+          enabled: true,
+        };
         state.tokens.push(created);
         return reply(200, { data: created });
       }
@@ -91,10 +104,10 @@ test("first run creates a token and writes only the Authorization header", async
   // No URL lines: container URLs come from Compose, the host URL stays on the host.
   assert.equal(
     read(dir, "openobserve-alloy.env"),
-    `OTEL_OPENOBSERVE_AUTHORIZATION=${basic("graft-ai-alloy", "o2oi_created_1")}\n`,
+    `OTEL_OPENOBSERVE_AUTHORIZATION=${basic("graft-ai-alloy", tokenValue("1"))}\n`,
   );
   assert.equal(statSync(join(dir, "openobserve-alloy.env")).mode & 0o777, 0o600);
-  for (const secret of ["o2oi_", rootPassword(dir), basic("graft-ai-alloy", "o2oi_created_1")]) {
+  for (const secret of ["o2oi_", rootPassword(dir), basic("graft-ai-alloy", tokenValue("1"))]) {
     assert.ok(!result.output.includes(secret), "credential printed to output");
   }
 });
@@ -113,14 +126,14 @@ test("rerun with a working credential changes nothing", async (t) => {
 
 test("a rejected credential is replaced and the previous file is kept", async (t) => {
   const dir = tempSecrets(t);
-  const oo = await fakeOpenObserve(t, [{ name: "graft-ai-alloy", token: "o2oi_current", enabled: true }]);
-  const stale = `OTEL_OPENOBSERVE_AUTHORIZATION=${basic("graft-ai-alloy", "o2oi_stale")}\n`;
+  const oo = await fakeOpenObserve(t, [{ name: "graft-ai-alloy", token: tokenValue("c"), enabled: true }]);
+  const stale = `OTEL_OPENOBSERVE_AUTHORIZATION=${basic("graft-ai-alloy", tokenValue("s"))}\n`;
   // A hand-written file may be world-readable; neither copy may stay that way.
   writeFileSync(join(dir, "openobserve-alloy.env"), stale, { mode: 0o644 });
   const result = await prepare(dir, [], { OPENOBSERVE_URL: oo.url });
   assert.equal(result.code, 0, result.output);
   assert.equal(oo.creates, 0);
-  assert.match(read(dir, "openobserve-alloy.env"), new RegExp(basic("graft-ai-alloy", "o2oi_current")));
+  assert.match(read(dir, "openobserve-alloy.env"), new RegExp(basic("graft-ai-alloy", tokenValue("c"))));
   assert.equal(read(dir, "openobserve-alloy.env.previous"), stale);
   for (const name of ["openobserve-alloy.env", "openobserve-alloy.env.previous"]) {
     assert.equal(statSync(join(dir, name)).mode & 0o777, 0o600, name);
@@ -129,7 +142,7 @@ test("a rejected credential is replaced and the previous file is kept", async (t
 
 test("a disabled token is not re-enabled or written", async (t) => {
   const dir = tempSecrets(t);
-  const oo = await fakeOpenObserve(t, [{ name: "graft-ai-alloy", token: "o2oi_revoked", enabled: false }]);
+  const oo = await fakeOpenObserve(t, [{ name: "graft-ai-alloy", token: tokenValue("r"), enabled: false }]);
   const result = await prepare(dir, [], { OPENOBSERVE_URL: oo.url });
   assert.notEqual(result.code, 0);
   assert.match(result.output, /disabled/);
@@ -138,7 +151,7 @@ test("a disabled token is not re-enabled or written", async (t) => {
 
 test("a working replacement token is kept without repeating its name", async (t) => {
   const dir = tempSecrets(t);
-  const oo = await fakeOpenObserve(t, [{ name: "graft-ai-alloy", token: "o2oi_revoked", enabled: false }]);
+  const oo = await fakeOpenObserve(t, [{ name: "graft-ai-alloy", token: tokenValue("r"), enabled: false }]);
   const issued = await prepare(dir, [], { OPENOBSERVE_URL: oo.url, OPENOBSERVE_TOKEN_NAME: "graft-ai-alloy-2" });
   assert.equal(issued.code, 0, issued.output);
   const written = read(dir, "openobserve-alloy.env");
@@ -150,15 +163,127 @@ test("a working replacement token is kept without repeating its name", async (t)
 
 test("a user or service account credential is replaced by an ingestion token", async (t) => {
   const dir = tempSecrets(t);
-  const oo = await fakeOpenObserve(t, [{ name: "svc@graft-ai.local", token: "still-valid", enabled: true }]);
+  const oo = await fakeOpenObserve(t, [{ name: "svc@graft-ai.local", token: tokenValue("x"), enabled: true }]);
   writeFileSync(
     join(dir, "openobserve-alloy.env"),
-    `OTEL_OPENOBSERVE_AUTHORIZATION=${basic("svc@graft-ai.local", "still-valid")}\n`,
+    `OTEL_OPENOBSERVE_AUTHORIZATION=${basic("svc@graft-ai.local", tokenValue("x"))}\n`,
     { mode: 0o600 },
   );
   const result = await prepare(dir, [], { OPENOBSERVE_URL: oo.url });
   assert.equal(result.code, 0, result.output);
-  assert.match(read(dir, "openobserve-alloy.env"), new RegExp(basic("graft-ai-alloy", "o2oi_created_1")));
+  assert.match(read(dir, "openobserve-alloy.env"), new RegExp(basic("graft-ai-alloy", tokenValue("1"))));
+});
+
+test("credential requests ignore curl proxy environment and curlrc", async (t) => {
+  const dir = tempSecrets(t);
+  const oo = await fakeOpenObserve(t);
+  let proxyRequests = 0;
+  const proxy = createServer((request, response) => {
+    proxyRequests += 1;
+    request.resume();
+    response.writeHead(502);
+    response.end();
+  });
+  await new Promise((done) => proxy.listen(0, "127.0.0.1", done));
+  t.after(() => proxy.close());
+
+  const curlHome = join(dir, "curl-home");
+  const curlrc = join(curlHome, ".curlrc");
+  const proxyUrl = `http://127.0.0.1:${proxy.address().port}`;
+  mkdirSync(curlHome);
+  writeFileSync(curlrc, `proxy = "${proxyUrl}"\nlocation\n`);
+  const result = await prepare(dir, [], {
+    OPENOBSERVE_URL: oo.url,
+    CURL_HOME: curlHome,
+    HOME: curlHome,
+    HTTP_PROXY: proxyUrl,
+    HTTPS_PROXY: proxyUrl,
+    ALL_PROXY: proxyUrl,
+    http_proxy: proxyUrl,
+    https_proxy: proxyUrl,
+    all_proxy: proxyUrl,
+    NO_PROXY: "",
+    no_proxy: "",
+    OPENOBSERVE_WAIT_SECONDS: "1",
+  });
+
+  assert.equal(result.code, 0, result.output);
+  assert.equal(proxyRequests, 0, "OpenObserve credentials or payload went through a proxy");
+});
+
+test("credential requests do not follow authenticated redirects from loopback", async (t) => {
+  const dir = tempSecrets(t);
+  const curlHome = join(dir, "curl-home");
+  mkdirSync(curlHome);
+  writeFileSync(join(curlHome, ".curlrc"), "location\n");
+  let redirectedRequests = 0;
+  const redirectTarget = createServer((request, response) => {
+    redirectedRequests += 1;
+    request.resume();
+    response.writeHead(200);
+    response.end("ok");
+  });
+  await new Promise((done) => redirectTarget.listen(0, "127.0.0.1", done));
+  t.after(() => redirectTarget.close());
+  const redirectUrl = `http://127.0.0.1:${redirectTarget.address().port}`;
+
+  const oo = await fakeOpenObserve(t, [], {
+    tokenListRedirect: redirectUrl,
+  });
+  const result = await prepare(dir, [], {
+    OPENOBSERVE_URL: oo.url,
+    CURL_HOME: curlHome,
+    HOME: curlHome,
+    OPENOBSERVE_WAIT_SECONDS: "1",
+  });
+
+  assert.equal(result.code, 0, result.output);
+  assert.equal(redirectedRequests, 0, "credential request followed an external-origin redirect");
+});
+
+test("credential setup rejects a token that does not match the v1.3.0 token shape", async (t) => {
+  const dir = tempSecrets(t);
+  const oo = await fakeOpenObserve(t, [], { createdToken: "o2oi_short" });
+  const result = await prepare(dir, [], {
+    OPENOBSERVE_URL: oo.url,
+    OPENOBSERVE_WAIT_SECONDS: "1",
+  });
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.output, /invalid ingestion token/);
+  assert.equal(existsSync(join(dir, "openobserve-alloy.env")), false);
+});
+
+test("credential setup rejects non-ASCII token names before contacting OpenObserve", async (t) => {
+  const dir = tempSecrets(t);
+  const oo = await fakeOpenObserve(t);
+  const result = await prepare(dir, [], {
+    OPENOBSERVE_URL: oo.url,
+    OPENOBSERVE_TOKEN_NAME: "graft-é",
+    OPENOBSERVE_WAIT_SECONDS: "1",
+  });
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.output, /OPENOBSERVE_TOKEN_NAME/);
+  assert.equal(oo.creates, 0);
+});
+
+test("OpenObserve smoke fetches reject redirects", () => {
+  const source = readFileSync(join(root, "deploy/otel/scripts/openobserve-smoke.mjs"), "utf8");
+  assert.match(source, /redirect:\s*"error"/);
+});
+
+test("credential and Compose smoke curl requests ignore proxies and curlrc", () => {
+  for (const path of [
+    "deploy/otel/scripts/prepare-openobserve-credentials.sh",
+    "deploy/otel/tests/openobserve-compose-smoke.test.sh",
+  ]) {
+    const source = readFileSync(join(root, path), "utf8");
+    assert.ok(
+      (source.match(/curl -q --proxy '' --noproxy '\*'/g) ?? []).length >= 3,
+      `${path} must disable curlrc and proxies on every request`,
+    );
+  }
 });
 
 test("an unreachable OpenObserve leaves existing credentials untouched", async (t) => {

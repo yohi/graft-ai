@@ -151,6 +151,10 @@ OpenObserve OSS v1.3.0 では、`o2oi_` で始まるtoken値をBasic認証のpas
 account認証情報は拒否します。token認証または任意endpointが未設定・不正の場合、
 AlloyはOpenObserve配送だけを無効化し、Tempo、Loki、Prometheusは維持します。
 
+Setup、smoke、AlloyのOpenObserve clientはproxy環境変数・設定ファイルを使わず、
+redirectも追従しません。これは対象requestだけの制約であり、process全体やcontainer
+全体のegress隔離を保証するものではありません。
+
 OpenObserve は `default` という有効な token も自動作成します。graft-ai は
 使わないため、他で不要なら同じ手順で無効化してください。
 

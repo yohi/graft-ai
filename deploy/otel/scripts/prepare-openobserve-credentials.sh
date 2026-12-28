@@ -74,7 +74,7 @@ base64_line() {
 }
 
 validate_token_name() {
-  [[ "${TOKEN_NAME}" =~ ^[[:alnum:]_-]{1,256}$ ]]
+  [[ "${TOKEN_NAME}" =~ ^[A-Za-z0-9_-]{1,256}$ ]]
 }
 
 validate_openobserve_url() {
@@ -96,8 +96,8 @@ read_existing_ingestion_credential() {
   [[ "${decoded}" == *:* ]] || return 1
   username="${decoded%%:*}"
   token="${decoded#*:}"
-  [[ "${username}" =~ ^[[:alnum:]_-]{1,256}$ ]] || return 1
-  [[ "${token}" == o2oi_* && "${token}" != "o2oi_" ]] || return 1
+  [[ "${username}" =~ ^[A-Za-z0-9_-]{1,256}$ ]] || return 1
+  [[ "${token}" =~ ^o2oi_[A-Za-z0-9]{32}$ ]] || return 1
   if [ -n "${OPENOBSERVE_TOKEN_NAME:-}" ] && [ "${username}" != "${TOKEN_NAME}" ]; then
     return 1
   fi
@@ -106,7 +106,7 @@ read_existing_ingestion_credential() {
 
 # HTTP status of an empty OTLP export with the given Authorization value.
 ingest_status() {
-  curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST \
+  curl -q --proxy '' --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST \
     -H @<(printf 'Authorization: %s\n' "$1") \
     -H 'Content-Type: application/json' \
     -d '{"resourceSpans":[]}' \
@@ -117,7 +117,7 @@ ingest_status() {
 root_api() {
   local root_basic
   root_basic="$(base64_line "${ROOT_EMAIL}:${ROOT_PASSWORD}")"
-  curl -fsS --max-time 10 \
+  curl -q --proxy '' --noproxy '*' -fsS --max-time 10 \
     -H @<(printf 'Authorization: Basic %s\n' "${root_basic}") \
     -H 'Content-Type: application/json' \
     "$@"
@@ -125,7 +125,7 @@ root_api() {
 
 wait_for_openobserve() {
   local deadline=$((SECONDS + WAIT_SECONDS))
-  until curl -fsS -o /dev/null --max-time 2 "${OPENOBSERVE_URL}/healthz" 2>/dev/null; do
+  until curl -q --proxy '' --noproxy '*' -fsS -o /dev/null --max-time 2 "${OPENOBSERVE_URL}/healthz" 2>/dev/null; do
     [ "${SECONDS}" -lt "${deadline}" ] || die "OpenObserve is not reachable at ${OPENOBSERVE_URL}. Start it with 'make openobserve-up'."
     sleep 1
   done
@@ -165,7 +165,7 @@ ensure_ingestion_token() {
   token="$(jq -r '.token // empty' <<<"${entry}")"
   [ -n "${token}" ] || die "The token API response had no token value."
 
-  [[ "${token}" == o2oi_* && "${token}" != "o2oi_" ]] ||
+  [[ "${token}" =~ ^o2oi_[A-Za-z0-9]{32}$ ]] ||
     die "The token API returned an invalid ingestion token."
   local auth
   auth="Basic $(base64_line "${TOKEN_NAME}:${token}")"

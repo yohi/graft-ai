@@ -33,6 +33,7 @@ async function fetchWithRetry(url, init, description, validate, attempts = 20, d
     try {
       const response = await fetch(url, {
         ...init,
+        redirect: "error",
         signal: AbortSignal.timeout(5_000),
       });
       const text = await response.text();

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,81 @@ func TestDispatcher_handoff_sends_each_backend_independently(t *testing.T) {
 	}
 }
 
+func TestDispatcher_uses_direct_client_only_for_openobserve(t *testing.T) {
+	var openObserveRequests, proxyRequests int
+	openObserve := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		openObserveRequests++
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer openObserve.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		proxyRequests++
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatalf("parse proxy URL: %v", err)
+	}
+
+	dispatcher, err := NewDispatcher(DispatcherConfig{
+		Client: &http.Client{
+			Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+			Timeout:   time.Second,
+		},
+		Backends: map[Backend]BackendConfig{
+			OpenObserveTraces: {URL: openObserve.URL, MaxItems: 1, MaxBytes: 1024},
+			Tempo:             {URL: openObserve.URL, MaxItems: 1, MaxBytes: 1024},
+		},
+	})
+	if err != nil {
+		t.Fatalf("new dispatcher: %v", err)
+	}
+	for _, backend := range []Backend{OpenObserveTraces, Tempo} {
+		if err := dispatcher.send(context.Background(), backend, dispatcher.queues[backend].config, Output{
+			Backend: backend, Payload: []byte("synthetic"), ContentType: "application/x-protobuf",
+		}); err != nil {
+			t.Fatalf("send %s: %v", backend, err)
+		}
+	}
+	if openObserveRequests != 1 || proxyRequests != 1 {
+		t.Fatalf("direct OpenObserve requests = %d, proxy requests = %d; want 1 each", openObserveRequests, proxyRequests)
+	}
+}
+
+func TestDispatcher_rejectsOpenObserveRedirectWithoutSendingPayloadToTarget(t *testing.T) {
+	var redirectedRequests int
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		redirectedRequests++
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer redirectTarget.Close()
+	openObserve := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Location", redirectTarget.URL)
+		writer.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer openObserve.Close()
+
+	dispatcher, err := NewDispatcher(DispatcherConfig{
+		Client: &http.Client{Timeout: time.Second},
+		Backends: map[Backend]BackendConfig{
+			OpenObserveTraces: {URL: openObserve.URL, Headers: map[string]string{"Authorization": "Basic synthetic"}, MaxItems: 1, MaxBytes: 1024},
+		},
+	})
+	if err != nil {
+		t.Fatalf("new dispatcher: %v", err)
+	}
+	err = dispatcher.send(context.Background(), OpenObserveTraces, dispatcher.queues[OpenObserveTraces].config, Output{
+		Backend: OpenObserveTraces, Payload: []byte("synthetic-payload"), ContentType: "application/x-protobuf",
+	})
+	if err == nil {
+		t.Fatal("OpenObserve redirect was treated as successful delivery")
+	}
+	if redirectedRequests != 0 {
+		t.Fatalf("redirect target received %d requests, want 0", redirectedRequests)
+	}
+}
+
 func TestRetryPolicy_retries_transient_statuses_only(t *testing.T) {
 	policy := DefaultRetryPolicy()
 	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError} {
@@ -88,6 +164,9 @@ func TestRetryPolicy_retries_transient_statuses_only(t *testing.T) {
 	}
 	if policy.Retryable(&HTTPError{Status: http.StatusBadRequest}) {
 		t.Fatal("status 400 was retryable")
+	}
+	if policy.Retryable(&HTTPError{Status: http.StatusTemporaryRedirect}) {
+		t.Fatal("status 307 was retryable")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,7 +65,7 @@ func TestLoadConfig_reads_openobserve_optional_backends(t *testing.T) {
 	t.Setenv("OTEL_OPENOBSERVE_TRACES_URL", "http://openobserve:5080/api/default/v1/traces")
 	t.Setenv("OTEL_OPENOBSERVE_METRICS_URL", "http://openobserve:5080/api/default/v1/metrics")
 	t.Setenv("OTEL_OPENOBSERVE_LOGS_URL", "http://openobserve:5080/api/default/loki/api/v1/push")
-	t.Setenv("OTEL_OPENOBSERVE_AUTHORIZATION", testOpenObserveAuthorization("graft-ai-alloy", "o2oi_test-token"))
+	t.Setenv("OTEL_OPENOBSERVE_AUTHORIZATION", testOpenObserveAuthorization("graft-ai-alloy", validTestOpenObserveToken()))
 
 	cfg, err := loadConfig()
 	if err != nil {
@@ -79,7 +80,7 @@ func TestLoadConfig_reads_openobserve_optional_backends(t *testing.T) {
 	if cfg.openobserveLogsURL != "http://openobserve:5080/api/default/loki/api/v1/push" {
 		t.Fatalf("openobserve logs URL = %q", cfg.openobserveLogsURL)
 	}
-	if cfg.openobserveAuth != testOpenObserveAuthorization("graft-ai-alloy", "o2oi_test-token") {
+	if cfg.openobserveAuth != testOpenObserveAuthorization("graft-ai-alloy", validTestOpenObserveToken()) {
 		t.Fatal("valid OpenObserve ingestion authorization was not retained")
 	}
 }
@@ -91,11 +92,17 @@ func TestLoadConfig_disablesOnlyOpenObserveForMissingOrInvalidAuth(t *testing.T)
 		disableReason string
 	}{
 		{name: "missing", disableReason: "auth_missing"},
-		{name: "root login", auth: testOpenObserveAuthorization("root@graft-ai.local", "root-password"), disableReason: "auth_invalid"},
-		{name: "service account", auth: testOpenObserveAuthorization("alloy@graft-ai.local", "service-token"), disableReason: "auth_invalid"},
+		{name: "root login", auth: testOpenObserveAuthorization("root@graft-ai.local", validTestOpenObserveToken()), disableReason: "auth_invalid"},
+		{name: "service account", auth: testOpenObserveAuthorization("alloy@graft-ai.local", validTestOpenObserveToken()), disableReason: "auth_invalid"},
 		{name: "wrong scheme", auth: "Bearer o2oi_test-token", disableReason: "auth_invalid"},
 		{name: "not ingestion token", auth: testOpenObserveAuthorization("graft-ai-alloy", "ordinary-password"), disableReason: "auth_invalid"},
 		{name: "malformed basic", auth: "Basic not-base64", disableReason: "auth_invalid"},
+		{name: "empty token suffix", auth: testOpenObserveAuthorization("graft-ai-alloy", "o2oi_"), disableReason: "auth_invalid"},
+		{name: "short token suffix", auth: testOpenObserveAuthorization("graft-ai-alloy", "o2oi_short"), disableReason: "auth_invalid"},
+		{name: "long token suffix", auth: testOpenObserveAuthorization("graft-ai-alloy", "o2oi_"+strings.Repeat("a", 33)), disableReason: "auth_invalid"},
+		{name: "non-alphanumeric token suffix", auth: testOpenObserveAuthorization("graft-ai-alloy", "o2oi_"+strings.Repeat("a", 31)+"!"), disableReason: "auth_invalid"},
+		{name: "token name exceeds maximum", auth: testOpenObserveAuthorization(strings.Repeat("a", 257), validTestOpenObserveToken()), disableReason: "auth_invalid"},
+		{name: "non-ASCII token name", auth: testOpenObserveAuthorization("graft-é", validTestOpenObserveToken()), disableReason: "auth_invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("OTEL_INGEST_TOKEN", "ingest-token")
@@ -121,6 +128,10 @@ func TestLoadConfig_disablesOnlyOpenObserveForMissingOrInvalidAuth(t *testing.T)
 			}
 		})
 	}
+}
+
+func validTestOpenObserveToken() string {
+	return "o2oi_" + strings.Repeat("a", 32)
 }
 
 func testOpenObserveAuthorization(username, password string) string {

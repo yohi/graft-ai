@@ -1,0 +1,236 @@
+# OpenObserve ローカル統合
+
+[English](openobserve-local-integration.md)
+
+> [!NOTE]
+> この文書は英語版の日本語訳です。内容が異なる場合は英語版を正とします。
+
+OpenObserve OSS v1.3.0（AGPL-3.0）をセルフホストの OTel スタックに追加し、
+Alloy から Traces／Logs／Metrics を配送します。Tempo、Loki、Prometheus、
+Grafana、Analytics PostgreSQL、Metabase はそのまま維持します。
+
+## 前提
+
+- Docker（Compose v2.24 以降）、`make`、`curl`、`jq`、`openssl`。
+- 既存スタックの Secret が `deploy/otel/secrets/` にあること
+  （`otel_ingest_token`、`otel_hmac_key`、`grafana_admin_password`）。
+  [Free Tier AI Gateway + OTel](free-tier-ai-gateway-otel.md) を参照してください。
+- すべてのコマンドはリポジトリのルートで実行します。
+
+## 初回起動
+
+```bash
+make openobserve-up      # Root ログインがなければ生成し、OpenObserve を起動
+make openobserve-enable  # Alloy 用 token がなければ作成し、配送を有効化
+```
+
+`openobserve-up` は、`graft-ai-otel` ネットワークがなければ作成します。
+`openobserve-enable` は、未起動の Tempo、Loki、Prometheus を起動し（稼働中の
+ものは再作成しません）、Alloy を現在のソースからビルドして再作成します。
+
+UI は `http://127.0.0.1:5080` です。ログイン情報は
+`deploy/otel/secrets/openobserve.env` にあります。
+
+どちらのコマンドも繰り返し実行できます。認証情報は出力しません。
+
+| `deploy/otel/secrets/` のファイル | 内容 | 利用元 |
+| --- | --- | --- |
+| `openobserve.env` | Root ログイン（初回のみ生成し、上書きしない） | OpenObserve、セットアップ |
+| `openobserve-alloy.env` | Alloy の `Authorization` ヘッダーのみ | Alloy |
+| `openobserve-alloy.env.previous` | 直前に置き換えたヘッダー | なし |
+
+Root のメールアドレスを指定する場合は、初回の `openobserve-up` の前に
+`OPENOBSERVE_ROOT_EMAIL` を設定します。
+
+## 有効化・無効化・起動・停止
+
+| 操作 | コマンド |
+| --- | --- |
+| 配送の有効化 | `make openobserve-enable` |
+| 配送の無効化 | `make openobserve-disable` |
+| OpenObserve の起動 | `make openobserve-up` |
+| OpenObserve コンテナのみ停止・削除 | `make openobserve-down` |
+| 状態確認 | `make openobserve-status` |
+| OpenObserve のログ追跡 | `make openobserve-logs` |
+| 隔離した E2E テスト | `make openobserve-smoke` |
+
+利用をやめる場合は、先に配送を無効化してから停止します。配送が有効なまま
+停止すると、Alloy は OpenObserve 向けデータの再試行と破棄を続けます。
+
+配送の定義は `deploy/otel/docker-compose.openobserve-delivery.yml` にあります。
+**`docker compose -f deploy/otel/docker-compose.yml up -d` を単独で実行すると、
+この定義なしで Alloy が再作成され**、配送が気付かないうちに無効になります。
+その後に `make openobserve-enable` を実行してください。
+
+有効化と無効化は Alloy を再作成します。受信が短時間停止し、Alloy の
+キューに残っていたデータは、どの配送先の分も失われる可能性があります。
+
+### 設定値
+
+シェルで export するか、`make` に渡してください。Credential 生成スクリプトは
+`deploy/otel/.env` を読みません。
+
+| 変数 | 既定値 |
+| --- | --- |
+| `OPENOBSERVE_HTTP_PORT` | `5080`（`127.0.0.1` にバインド） |
+| `OPENOBSERVE_ORG` | `default` |
+| `OPENOBSERVE_CPU_LIMIT` / `OPENOBSERVE_MEMORY_LIMIT` | `1.0` / `2G` |
+| `OPENOBSERVE_TOKEN_NAME` | `graft-ai-alloy` |
+| `OTEL_COMPOSE_FLAGS` | 空。下記の override などの追加 Compose ファイル |
+
+### サブネットの競合
+
+スタックは `172.30.0.0/24` を使います。Docker が `Pool overlaps` を返す場合は、
+サブネットと依存アドレスをまとめて変更するローカルの override を、Git 管理外で
+用意します。
+
+```yaml
+# my-subnet.yml
+services:
+  alloy:
+    environment:
+      OTEL_TRUSTED_PROXY_CIDRS: 192.168.250.10/32
+  cloudflared:
+    networks:
+      otel:
+        ipv4_address: 192.168.250.10
+  smoke:
+    networks:
+      otel:
+        ipv4_address: 192.168.250.20
+networks:
+  otel:
+    ipam:
+      config: !override
+        - subnet: 192.168.250.0/24
+```
+
+**すべての** `make openobserve-*` コマンドに
+`OTEL_COMPOSE_FLAGS="-f my-subnet.yml"` を指定してください。
+
+## Dashboard
+
+UI で `deploy/otel/openobserve/dashboards/llm-overview.json` を取り込みます。
+**ダッシュボード → インポート → ファイルをアップロード → インポート** の順です。
+取り込むたびに新しいコピーが作られるため、更新時は古いものを削除します。
+
+30 秒ごとに自動更新し、直近 1 時間を表示します。
+
+| パネル | データと意味 |
+| --- | --- |
+| Traces、Logs | 時間区間ごとの件数 |
+| Requests and HTTP errors | Metrics。エラーは HTTP 4xx と 5xx |
+| Request latency | request span の P50 と P95 |
+| Services | `service.name` ごとの Trace 数、Span 数、エラー Span 数、最終観測時刻 |
+| Span names | Span 名ごとの件数、エラー数、処理時間 |
+
+Trace を元にするパネルは、サンプリングされた Trace のみが対象です
+（`OTEL_SAMPLING_RATE`）。対象の stream にデータが届くまで、パネルはエラーを
+表示します。
+
+## Ingestion Token の権限範囲と失効
+
+Alloy は organization の **Ingestion Token** を使います。データの送信は
+できますが、読み取り、検索、ユーザー、Dashboard、token の各 API は `401` を
+返します。Root ログインではありません。
+
+OpenObserve は `default` という有効な token も自動作成します。graft-ai は
+使わないため、他で不要なら同じ手順で無効化してください。
+
+この API では token の削除やローテーションはできないため、無効化して別名で
+発行し直します。`curl` が Root パスワードの入力を求めます。
+
+```bash
+curl -u '<root e-mail>' -X PATCH \
+  -H 'Content-Type: application/json' -d '{"enabled": false}' \
+  http://127.0.0.1:5080/api/default/ingestion-tokens/graft-ai-alloy
+
+OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
+```
+
+無効化は直ちに反映されます。以後は変数を指定しなくても、有効な新しい token を
+使い続けます。
+
+## Volume とデータの保護
+
+- データは `graft-ai-otel_openobserve-data` Volume にあり、30 日間保持します。
+- このスタックに対して **`docker compose down -v` や `docker volume rm` を
+  実行しないでください**。`make openobserve-down` はすべての Volume を残します。
+- Volume は初回起動時の Root ログインを保持します。`openobserve.env` を一緒に
+  保管してください。新しく生成したファイルではログインできません。
+- バックアップと復元の手順は未検証です。
+
+## 外部通信
+
+通常運用では、OpenObserve に外向きの接続は不要です。Compose で次を設定して
+います。
+
+| 設定 | 未設定の場合の通信 |
+| --- | --- |
+| `ZO_TELEMETRY=false` | `e1.zinclabs.dev` への利用状況テレメトリー |
+| `ZO_MMDB_DISABLE_DOWNLOAD=true` | `geoip.zinclabs.dev` の GeoIP データ確認と取得 |
+| `ZO_MODEL_PRICING_ENABLED=false` | 起動時と 6 時間ごとの `raw.githubusercontent.com` のモデル価格表取得 |
+
+下の 2 つはテレメトリー内容を含まない単純な `GET` ですが、ホストの IP
+アドレスと時刻は相手に伝わります。無効化すると GeoIP 付与と OpenObserve
+自身のコスト計算が使えなくなります。graft-ai はクライアント IP を送らず、
+コストを自身で報告するため、どちらも使いません。イメージの取得と Alloy の
+ビルドにはネットワーク接続が必要です。
+
+## 障害の切り分け
+
+| 症状 | 確認内容 |
+| --- | --- |
+| 何も届かない | `docker compose -f deploy/otel/docker-compose.yml logs alloy` で `backend request failed backend=openobserve-…` を確認 |
+| 原因別の失敗数 | Grafana から Prometheus の `otel_backend_export_failures_total`（`backend`、`status_class`） |
+| `status=401` | `make openobserve-enable` を実行。無効化した token は上記を参照 |
+| `Root login was rejected` | `openobserve.env` が Volume と一致しないため、元のファイルを復元 |
+| 実行ごとに結果が変わる、時々 `401` | 2 つのスタックが Docker ネットワークを共有し、`alloy` や `openobserve` がどちらにも解決されている。スタックごとにネットワークを分ける |
+| `Pool overlaps` | サブネットの競合を参照 |
+| パネルが空 | 時間範囲、サンプリング、配送が有効かを確認 |
+
+`make openobserve-smoke` は専用のネットワーク、Volume、一時的な認証情報を
+作ります。`172.28.231.0/24` を使い、`OPENOBSERVE_SMOKE_SUBNET_PREFIX` で
+変更できます。
+
+## Rollback
+
+```bash
+make openobserve-disable
+make openobserve-down
+```
+
+Tempo、Loki、Prometheus への配送は継続します。OpenObserve の Volume、認証
+情報、Dashboard は残り、`make openobserve-up` と `make openobserve-enable` で
+元に戻せます。
+
+## 制約
+
+- **OpenObserve の障害中のデータは失われ、再配送されません。** 各データは
+  数秒以内に 3 回試行するだけです（応答がないサーバーでは、試行ごとに 10 秒の
+  タイムアウトが加わります）。キューはメモリ上にあり、Alloy の再起動で
+  失われます。他の配送先には影響しません。
+- OpenObserve の Trace では HTTP ステータスを検索できません。OpenObserve が
+  `status_code` 列を Span ステータスに使うためです。Metrics と Tempo には
+  HTTP ステータスが残ります。
+- agent 名、session ID、tool 名は収集していません（既存の属性許可リスト）。
+  Agent の状況は Span 名と親子関係でのみ確認できます。
+- Trace と Log の関連付けは、Log の `message` 内の `trace_id` を検索します。
+- 未検証: 高負荷、30 日間の保持、重複や不正な入力、Cloudflare Tunnel 経由の
+  アクセス。
+
+## 将来の Cloudflare 公開方針
+
+現時点では設定していません。UI を公開する場合は、次の方針に従います。
+
+1. Cloudflare **Free** プランと既存の managed Tunnel を使います。先に現行の
+   プラン上限を確認し、有料機能や従量課金は追加しません。
+2. public hostname より**先に** Cloudflare **Access** アプリケーションを
+   作成します。既定で拒否し、指定した Owner の ID だけを、`/api/` を含む
+   すべてのパスで許可します。
+3. hostname の転送先は `http://openobserve:5080` とし、ホストのポートは
+   `127.0.0.1` のままにします。
+4. OpenObserve のログインを 2 層目として維持します。Root や Ingestion Token の
+   認証情報は公開しません。
+5. Alloy は内部ネットワークで配送を続けます。そのための OpenObserve の取り込み
+   経路は公開しません。

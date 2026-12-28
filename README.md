@@ -97,6 +97,7 @@ For the complete human-readable reference, see [Configuration](docs/configuratio
 - [Provider metrics](docs/provider-metrics.md) — provider-side metrics integration
 - [Ollama Cloud reset metrics](docs/ollama-cloud.md) — scheduled reset-window metrics
 - [Development Analytics](docs/development-analytics.md) — local GitHub review and provider-usage collection
+- [Local OpenObserve Integration](docs/openobserve-local-integration.md) — optional self-hosted OpenObserve backend
 
 ## Development
 

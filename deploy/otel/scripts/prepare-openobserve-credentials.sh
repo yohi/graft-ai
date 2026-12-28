@@ -40,8 +40,12 @@ ensure_root_credentials() {
   mkdir -p "${SECRETS_DIR}" # umask 077: a new directory is private
   ROOT_EMAIL="${OPENOBSERVE_ROOT_EMAIL:-root@graft-ai.local}"
   ROOT_PASSWORD="$(openssl rand -hex 16)Aa1!"
+  local staged
+  staged="$(mktemp "${ROOT_ENV_FILE}.XXXXXX")"
   printf 'ZO_ROOT_USER_EMAIL=%s\nZO_ROOT_USER_PASSWORD=%s\n' \
-    "${ROOT_EMAIL}" "${ROOT_PASSWORD}" >"${ROOT_ENV_FILE}"
+    "${ROOT_EMAIL}" "${ROOT_PASSWORD}" >"${staged}"
+  chmod 600 "${staged}"
+  mv "${staged}" "${ROOT_ENV_FILE}"
   printf '%s\n' "Generated root credentials: ${ROOT_ENV_FILE}"
 }
 
@@ -115,20 +119,28 @@ ingest_status() {
 
 # Root-authenticated API call; the response body is returned, never printed.
 root_api() {
-  local root_basic
+  local root_basic response status
   root_basic="$(base64_line "${ROOT_EMAIL}:${ROOT_PASSWORD}")"
-  curl -q --proxy '' --noproxy '*' -fsS --max-time 10 \
+  response="$(curl -q --proxy '' --noproxy '*' -fsS --max-time 10 -w $'\n%{http_code}' \
     -H @<(printf 'Authorization: Basic %s\n' "${root_basic}") \
     -H 'Content-Type: application/json' \
-    "$@"
+    "$@")" || return
+  status="${response##*$'\n'}"
+  [[ "${status}" =~ ^2[0-9]{2}$ ]] || return 22
+  printf '%s' "${response%$'\n'*}"
 }
 
 wait_for_openobserve() {
-  local deadline=$((SECONDS + WAIT_SECONDS))
-  until curl -q --proxy '' --noproxy '*' -fsS -o /dev/null --max-time 2 "${OPENOBSERVE_URL}/healthz" 2>/dev/null; do
+  local deadline=$((SECONDS + WAIT_SECONDS)) status
+  while [ "${SECONDS}" -lt "${deadline}" ]; do
+    if status="$(curl -q --proxy '' --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 2 "${OPENOBSERVE_URL}/healthz" 2>/dev/null)" &&
+      [[ "${status}" =~ ^2[0-9]{2}$ ]]; then
+      return 0
+    fi
     [ "${SECONDS}" -lt "${deadline}" ] || die "OpenObserve is not reachable at ${OPENOBSERVE_URL}. Start it with 'make openobserve-up'."
     sleep 1
   done
+  die "OpenObserve is not reachable at ${OPENOBSERVE_URL}. Start it with 'make openobserve-up'."
 }
 
 # True when the Alloy env file already holds a working ingestion token.

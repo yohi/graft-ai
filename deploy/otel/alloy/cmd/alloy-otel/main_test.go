@@ -139,6 +139,23 @@ func testOpenObserveAuthorization(username, password string) string {
 	return "Basic " + value
 }
 
+func TestLoadConfig_disablesOpenObserveAuthorizationWithEmbeddedNewline(t *testing.T) {
+	t.Setenv("OTEL_INGEST_TOKEN", "ingest-token")
+	t.Setenv("OTEL_TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
+	t.Setenv("OTEL_RATE_LIMIT_HMAC_KEY", "hmac-key")
+	t.Setenv("OTEL_OPENOBSERVE_TRACES_URL", "http://openobserve:5080/api/default/v1/traces")
+	encoded := strings.TrimPrefix(testOpenObserveAuthorization("graft-ai-alloy", validTestOpenObserveToken()), "Basic ")
+	t.Setenv("OTEL_OPENOBSERVE_AUTHORIZATION", "Basic "+encoded[:4]+"\r\n"+encoded[4:])
+
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if cfg.openobserveTracesURL != "" || cfg.openobserveDisableReason != "auth_invalid" {
+		t.Fatalf("OpenObserve authorization with an embedded newline was accepted: %#v", cfg)
+	}
+}
+
 func TestLoadConfig_disablesOnlyOpenObserveForMalformedEndpoint(t *testing.T) {
 	for _, endpoint := range []string{
 		"http://user:password@openobserve:5080/api/default/v1/traces",

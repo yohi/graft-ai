@@ -65,7 +65,7 @@ wait_for_openobserve() {
   echo "Waiting for OpenObserve to become ready..."
   local deadline=$((SECONDS + 120))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    if curl -q --proxy '' --noproxy '*' -sf "${openobserve_url}/healthz" >/dev/null 2>&1; then
+    if curl -q --proxy '' --noproxy '*' -sf --max-time 5 "${openobserve_url}/healthz" >/dev/null 2>&1; then
       echo "OpenObserve /healthz ready"
       return 0
     fi
@@ -80,7 +80,7 @@ provision_ingestion_token() {
   local token_name
   token_name="graft-ai-alloy-smoke-$(date +%s)-$(openssl rand -hex 4)"
   local create_response
-  create_response="$(curl -q --proxy '' --noproxy '*' -sS -X POST \
+  create_response="$(curl -q --proxy '' --noproxy '*' -sS --max-time 10 -X POST \
     "${openobserve_url}/api/default/ingestion-tokens" \
     -H "Authorization: Basic ${root_basic}" \
     -H "Content-Type: application/json" \
@@ -109,20 +109,24 @@ provision_ingestion_token() {
   local deadline=$((SECONDS + 120))
   while [ "$SECONDS" -lt "$deadline" ]; do
     local status
-    status="$(curl -q --proxy '' --noproxy '*' -s -o /dev/null -w "%{http_code}" -X POST \
+    if status="$(curl -q --proxy '' --noproxy '*' -s --max-time 10 -o /dev/null -w "%{http_code}" -X POST \
       "${openobserve_url}/api/default/v1/traces" \
       -H "Authorization: ${openobserve_auth}" \
       -H "Content-Type: application/json" \
-      -d '{"resourceSpans":[]}')"
-    if [ "$status" = "200" ]; then
-      stable_seconds=$((stable_seconds + poll_interval))
-      if [ "$stable_seconds" -ge "$required_stable_seconds" ]; then
-        echo "OpenObserve ingestion token auth is stable"
-        return 0
+      -d '{"resourceSpans":[]}')"; then
+      if [ "$status" = "200" ]; then
+        stable_seconds=$((stable_seconds + poll_interval))
+        if [ "$stable_seconds" -ge "$required_stable_seconds" ]; then
+          echo "OpenObserve ingestion token auth is stable"
+          return 0
+        fi
+      else
+        stable_seconds=0
+        echo "OpenObserve auth returned HTTP ${status}, resetting stability window"
       fi
     else
       stable_seconds=0
-      echo "OpenObserve auth returned HTTP ${status}, resetting stability window"
+      echo "OpenObserve auth request failed, resetting stability window"
     fi
     sleep "$poll_interval"
   done

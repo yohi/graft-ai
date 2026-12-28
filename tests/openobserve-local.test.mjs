@@ -40,7 +40,7 @@ async function fakeOpenObserve(t, tokens = [], options = {}) {
         response.writeHead(302, { Location: options.tokenListRedirect });
         return response.end();
       }
-      if (request.url === "/healthz") return reply(200, { status: "ok" });
+      if (request.url === "/healthz") return reply(options.healthStatus ?? 200, { status: "ok" });
       if (request.url === "/api/default/v1/traces") {
         const ok = state.tokens.some((k) => k.enabled && auth === basic(k.name, k.token));
         return reply(ok ? 200 : 401, {});
@@ -67,9 +67,18 @@ async function fakeOpenObserve(t, tokens = [], options = {}) {
 }
 
 async function prepare(secrets, args, env = {}) {
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("OPENOBSERVE_")),
+  );
   try {
     const { stdout, stderr } = await promisify(execFile)("bash", [script, ...args], {
-      env: { ...process.env, OPENOBSERVE_SECRETS_DIR: secrets, ...env },
+      env: {
+        ...inherited,
+        OPENOBSERVE_ORG: "default",
+        OPENOBSERVE_HTTP_PORT: "5080",
+        OPENOBSERVE_SECRETS_DIR: secrets,
+        ...env,
+      },
       timeout: 60_000,
     });
     return { code: 0, output: stdout + stderr };
@@ -94,6 +103,17 @@ test("root credentials are generated once, mode 600, and never printed", async (
   const second = await prepare(dir, ["root"]);
   assert.equal(second.code, 0, second.output);
   assert.equal(read(dir, "openobserve.env"), generated);
+});
+
+test("an empty existing root credential file is replaced with mode 600", async (t) => {
+  const dir = tempSecrets(t);
+  const file = join(dir, "openobserve.env");
+  writeFileSync(file, "", { mode: 0o644 });
+
+  const result = await prepare(dir, ["root"]);
+  assert.equal(result.code, 0, result.output);
+  assert.match(read(dir, "openobserve.env"), /^ZO_ROOT_USER_EMAIL=/);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
 });
 
 test("first run creates a token and writes only the Authorization header", async (t) => {
@@ -237,8 +257,23 @@ test("credential requests do not follow authenticated redirects from loopback", 
     OPENOBSERVE_WAIT_SECONDS: "1",
   });
 
-  assert.equal(result.code, 0, result.output);
+  assert.notEqual(result.code, 0, "a redirected token-list request must fail setup");
+  assert.equal(oo.creates, 0, "setup continued to token creation after a redirect");
+  assert.equal(existsSync(join(dir, "openobserve-alloy.env")), false);
   assert.equal(redirectedRequests, 0, "credential request followed an external-origin redirect");
+});
+
+test("a redirected health check is not considered ready", async (t) => {
+  const dir = tempSecrets(t);
+  const oo = await fakeOpenObserve(t, [], { healthStatus: 302 });
+  const result = await prepare(dir, [], {
+    OPENOBSERVE_URL: oo.url,
+    OPENOBSERVE_WAIT_SECONDS: "1",
+  });
+
+  assert.notEqual(result.code, 0);
+  assert.equal(oo.creates, 0);
+  assert.equal(existsSync(join(dir, "openobserve-alloy.env")), false);
 });
 
 test("credential setup rejects a token that does not match the v1.3.0 token shape", async (t) => {
@@ -284,6 +319,50 @@ test("credential and Compose smoke curl requests ignore proxies and curlrc", () 
       `${path} must disable curlrc and proxies on every request`,
     );
   }
+});
+
+test("Compose smoke curl requests use whole-request timeouts and retry transport errors", () => {
+  const source = readFileSync(join(root, "deploy/otel/tests/openobserve-compose-smoke.test.sh"), "utf8");
+  assert.equal((source.match(/curl -q --proxy '' --noproxy '\*'/g) ?? []).length, 3);
+  assert.ok((source.match(/--max-time/g) ?? []).length >= 3);
+  assert.match(source, /if status="\$\(curl[\s\S]*?--max-time/);
+  assert.match(source, /stable_seconds=0[\s\S]*?request failed/i);
+});
+
+test("OpenObserve revocation docs follow configured URLs and stop on HTTP errors", () => {
+  for (const path of [
+    "docs/openobserve-local-integration.md",
+    "docs/openobserve-local-integration.ja.md",
+  ]) {
+    const source = readFileSync(join(root, path), "utf8");
+    assert.match(source, /OPENOBSERVE_HTTP_PORT/);
+    assert.match(source, /OPENOBSERVE_ORG/);
+    assert.match(source, /curl -fsS/);
+    assert.match(source, /&&\s*\\?\s*OPENOBSERVE_TOKEN_NAME=.*make openobserve-enable/);
+    assert.match(source, /Compose v2\.24\.4|Compose v2\.24\.4/);
+  }
+});
+
+test("credential subprocess ignores inherited OpenObserve settings but honors test env", async (t) => {
+  const previousOrg = process.env.OPENOBSERVE_ORG;
+  const previousPort = process.env.OPENOBSERVE_HTTP_PORT;
+  process.env.OPENOBSERVE_ORG = "inherited-org";
+  process.env.OPENOBSERVE_HTTP_PORT = "5999";
+  t.after(() => {
+    if (previousOrg === undefined) delete process.env.OPENOBSERVE_ORG;
+    else process.env.OPENOBSERVE_ORG = previousOrg;
+    if (previousPort === undefined) delete process.env.OPENOBSERVE_HTTP_PORT;
+    else process.env.OPENOBSERVE_HTTP_PORT = previousPort;
+  });
+
+  const dir = tempSecrets(t);
+  const oo = await fakeOpenObserve(t);
+  const result = await prepare(dir, [], {
+    OPENOBSERVE_URL: oo.url,
+    OPENOBSERVE_WAIT_SECONDS: "1",
+  });
+  assert.equal(result.code, 0, result.output);
+  assert.equal(oo.creates, 1);
 });
 
 test("an unreachable OpenObserve leaves existing credentials untouched", async (t) => {

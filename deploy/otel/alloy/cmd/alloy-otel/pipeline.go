@@ -226,15 +226,12 @@ func dispatchTrace(ctx context.Context, brancher fanout.FanOut, backendDispatche
 		return
 	}
 	if backendDispatcher.HasBackend(dispatcher.OpenObserveTraces) {
-		openobserveTracePayload, err := wire.EncodeTempo(result.Tempo)
-		if err != nil {
-			slog.ErrorContext(ctx, "failed to encode OpenObserve trace", "trace_id", trace.TraceID, "error", err)
-		} else if len(openobserveTracePayload) > 0 {
-			slog.InfoContext(ctx, "handing off OpenObserve trace", "trace_id", trace.TraceID, "payload_bytes", len(openobserveTracePayload))
+		if len(tempoPayload) > 0 {
+			slog.InfoContext(ctx, "handing off OpenObserve trace", "trace_id", trace.TraceID, "payload_bytes", len(tempoPayload))
 			if result := backendDispatcher.Handoff(dispatcher.Output{
 				Backend:     dispatcher.OpenObserveTraces,
 				TraceID:     trace.TraceID,
-				Payload:     openobserveTracePayload,
+				Payload:     tempoPayload,
 				ContentType: "application/x-protobuf",
 				Priority:    2,
 				Units:       len(result.Tempo),

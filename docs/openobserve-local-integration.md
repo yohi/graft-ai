@@ -8,7 +8,7 @@ Analytics PostgreSQL and Metabase stay in place.
 
 ## Prerequisites
 
-- Docker with Compose v2.24 or later, plus `make`, `curl`, `jq` and `openssl`.
+- Docker with Compose v2.24.4 or later, plus `make`, `curl`, `jq` and `openssl`.
 - The existing stack's secrets under `deploy/otel/secrets/`
   (`otel_ingest_token`, `otel_hmac_key`, `grafana_admin_password`). See
   [Free Tier AI Gateway + OTel](free-tier-ai-gateway-otel.md).
@@ -163,11 +163,10 @@ OpenObserve cannot delete or rotate these tokens through this API; disable and
 replace them. `curl` prompts for the root password:
 
 ```bash
-curl -u '<root e-mail>' -X PATCH \
+curl -fsS -u '<root e-mail>' -X PATCH \
   -H 'Content-Type: application/json' -d '{"enabled": false}' \
-  http://127.0.0.1:5080/api/default/ingestion-tokens/graft-ai-alloy
-
-OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
+  "http://127.0.0.1:${OPENOBSERVE_HTTP_PORT:-5080}/api/${OPENOBSERVE_ORG:-default}/ingestion-tokens/${OPENOBSERVE_TOKEN_NAME:-graft-ai-alloy}" &&
+  OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
 ```
 
 Disabling takes effect immediately. Later runs keep the working replacement

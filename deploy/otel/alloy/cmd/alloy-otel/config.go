@@ -132,7 +132,11 @@ func validOpenObserveIngestionAuthorization(value string) bool {
 	if !strings.HasPrefix(value, "Basic ") {
 		return false
 	}
-	decoded, err := base64.StdEncoding.Strict().DecodeString(strings.TrimPrefix(value, "Basic "))
+	encoded := strings.TrimPrefix(value, "Basic ")
+	if strings.ContainsAny(encoded, "\r\n") {
+		return false
+	}
+	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil {
 		return false
 	}

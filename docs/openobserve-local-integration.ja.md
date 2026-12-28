@@ -11,7 +11,7 @@ Grafana、Analytics PostgreSQL、Metabase はそのまま維持します。
 
 ## 前提
 
-- Docker（Compose v2.24 以降）、`make`、`curl`、`jq`、`openssl`。
+- Docker（Compose v2.24.4 以降）、`make`、`curl`、`jq`、`openssl`。
 - 既存スタックの Secret が `deploy/otel/secrets/` にあること
   （`otel_ingest_token`、`otel_hmac_key`、`grafana_admin_password`）。
   [Free Tier AI Gateway + OTel](free-tier-ai-gateway-otel.md) を参照してください。
@@ -162,11 +162,10 @@ OpenObserve は `default` という有効な token も自動作成します。gr
 発行し直します。`curl` が Root パスワードの入力を求めます。
 
 ```bash
-curl -u '<root e-mail>' -X PATCH \
+curl -fsS -u '<root e-mail>' -X PATCH \
   -H 'Content-Type: application/json' -d '{"enabled": false}' \
-  http://127.0.0.1:5080/api/default/ingestion-tokens/graft-ai-alloy
-
-OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
+  "http://127.0.0.1:${OPENOBSERVE_HTTP_PORT:-5080}/api/${OPENOBSERVE_ORG:-default}/ingestion-tokens/${OPENOBSERVE_TOKEN_NAME:-graft-ai-alloy}" &&
+  OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
 ```
 
 無効化は直ちに反映されます。以後は変数を指定しなくても、有効な新しい token を

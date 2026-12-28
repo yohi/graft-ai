@@ -6,10 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"sync"
 	"time"
+
+	collectormetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	collectortracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 type DispatcherConfig struct {
@@ -35,10 +40,11 @@ type MetricsSnapshot struct {
 }
 
 type Dispatcher struct {
-	client  *http.Client
-	queues  map[Backend]*backendQueue
-	metrics dispatcherMetrics
-	workers sync.WaitGroup
+	client            *http.Client
+	openObserveClient *http.Client
+	queues            map[Backend]*backendQueue
+	metrics           dispatcherMetrics
+	workers           sync.WaitGroup
 }
 
 // HasBackend reports whether a backend is enabled for delivery.
@@ -66,8 +72,9 @@ func NewDispatcher(config DispatcherConfig) (*Dispatcher, error) {
 		client = &http.Client{}
 	}
 	dispatcher := &Dispatcher{
-		client: client,
-		queues: make(map[Backend]*backendQueue, len(config.Backends)),
+		client:            client,
+		openObserveClient: newOpenObserveClient(client.Timeout),
+		queues:            make(map[Backend]*backendQueue, len(config.Backends)),
 		metrics: dispatcherMetrics{
 			retries:              make(map[Backend]uint64),
 			failures:             make(map[Backend]uint64),
@@ -186,6 +193,18 @@ func (d *Dispatcher) sendWithRetry(ctx context.Context, backend Backend, config 
 
 const maxDrainBytes = 64 * 1024
 
+func newOpenObserveClient(timeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func (d *Dispatcher) send(ctx context.Context, backend Backend, config BackendConfig, output Output) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, config.URL, bytes.NewReader(output.Payload))
 	if err != nil {
@@ -195,18 +214,93 @@ func (d *Dispatcher) send(ctx context.Context, backend Backend, config BackendCo
 	for key, value := range config.Headers {
 		request.Header.Set(key, value)
 	}
-	response, err := d.client.Do(request)
+	client := d.client
+	if isOpenObserveBackend(backend) {
+		client = d.openObserveClient
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		return fmt.Errorf("send %s output: %w", backend, err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode >= http.StatusBadRequest {
+		if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, maxDrainBytes)); err != nil {
+			return fmt.Errorf("read %s response: %w", backend, err)
+		}
+		// Never log the response body or URL: backends can echo ingested
+		// telemetry back, and endpoint URLs may carry credentials.
+		slog.ErrorContext(ctx, "backend request failed", "backend", backend, "status", response.StatusCode)
+		return &HTTPError{Status: response.StatusCode}
+	}
+	if isOpenObserveBackend(backend) && response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
+		slog.ErrorContext(ctx, "backend request failed", "backend", backend, "status", response.StatusCode)
+		return &HTTPError{Status: response.StatusCode}
+	}
+	if isOpenObserveOTLPBackend(backend) && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+		body, err := io.ReadAll(io.LimitReader(response.Body, maxDrainBytes+1))
+		if err != nil {
+			slog.WarnContext(ctx, "OpenObserve OTLP response not inspected", "backend", backend, "reason", "response_read_failed", "rejected", 0)
+			return nil
+		}
+		if len(body) > maxDrainBytes {
+			slog.WarnContext(ctx, "OpenObserve OTLP response not inspected", "backend", backend, "reason", "response_too_large", "rejected", 0)
+			return nil
+		}
+		rejected, warning, err := parseOpenObserveOTLPResponse(backend, body)
+		if err != nil {
+			slog.WarnContext(ctx, "OpenObserve OTLP response not inspected", "backend", backend, "reason", "response_unparseable", "rejected", 0)
+			return nil
+		}
+		if rejected > 0 {
+			slog.WarnContext(ctx, "OpenObserve OTLP response partially accepted", "backend", backend, "reason", "partial_rejection", "rejected", rejected)
+		} else if warning {
+			slog.WarnContext(ctx, "OpenObserve OTLP response included a warning", "backend", backend, "reason", "server_warning", "rejected", 0)
+		}
+		return nil
+	}
 	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, maxDrainBytes)); err != nil {
 		return fmt.Errorf("read %s response: %w", backend, err)
 	}
-	if response.StatusCode >= http.StatusBadRequest {
-		return &HTTPError{Status: response.StatusCode}
-	}
 	return nil
+}
+
+func isOpenObserveBackend(backend Backend) bool {
+	return backend == OpenObserveTraces || backend == OpenObserveMetrics || backend == OpenObserveLogs
+}
+
+func isOpenObserveOTLPBackend(backend Backend) bool {
+	return backend == OpenObserveTraces || backend == OpenObserveMetrics
+}
+
+func parseOpenObserveOTLPResponse(backend Backend, body []byte) (int64, bool, error) {
+	switch backend {
+	case OpenObserveTraces:
+		var response collectortracepb.ExportTraceServiceResponse
+		if err := proto.Unmarshal(body, &response); err != nil {
+			return 0, false, err
+		}
+		if response.PartialSuccess == nil {
+			return 0, false, nil
+		}
+		if response.PartialSuccess.RejectedSpans < 0 {
+			return 0, false, errors.New("negative rejected span count")
+		}
+		return response.PartialSuccess.RejectedSpans, response.PartialSuccess.ErrorMessage != "", nil
+	case OpenObserveMetrics:
+		var response collectormetricspb.ExportMetricsServiceResponse
+		if err := proto.Unmarshal(body, &response); err != nil {
+			return 0, false, err
+		}
+		if response.PartialSuccess == nil {
+			return 0, false, nil
+		}
+		if response.PartialSuccess.RejectedDataPoints < 0 {
+			return 0, false, errors.New("negative rejected data point count")
+		}
+		return response.PartialSuccess.RejectedDataPoints, response.PartialSuccess.ErrorMessage != "", nil
+	default:
+		return 0, false, fmt.Errorf("unsupported OpenObserve OTLP backend")
+	}
 }
 
 func (d *Dispatcher) recordRetry(backend Backend) {

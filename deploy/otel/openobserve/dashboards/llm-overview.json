@@ -1,0 +1,445 @@
+{
+  "version": 8,
+  "dashboardId": "graft-ai-llm-overview",
+  "title": "graft-ai LLM overview",
+  "description": "Traces, errors, latency, logs, services and span names. Sampled traces only.",
+  "role": "",
+  "owner": "",
+  "defaultRefreshInterval": 30,
+  "defaultDatetimeDuration": {
+    "type": "relative",
+    "relativeTimePeriod": "1h"
+  },
+  "tabs": [
+    {
+      "tabId": "default",
+      "name": "Overview",
+      "panels": [
+        {
+          "id": "Panel_1",
+          "type": "line",
+          "title": "Traces",
+          "description": "Sampled traces per interval.",
+          "config": {
+            "show_legends": true,
+            "decimals": 1,
+            "connect_nulls": false
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT histogram(_timestamp) AS x_axis, count(distinct(trace_id)) AS traces FROM \"default\" GROUP BY x_axis ORDER BY x_axis",
+              "customQuery": true,
+              "vrlFunctionQuery": "",
+              "fields": {
+                "stream": "default",
+                "stream_type": "traces",
+                "x": [
+                  {
+                    "label": "Time",
+                    "alias": "x_axis",
+                    "column": "x_axis",
+                    "color": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "Traces",
+                    "alias": "traces",
+                    "column": "traces",
+                    "color": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "type": "group",
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 0,
+            "w": 96,
+            "h": 16,
+            "i": 1
+          }
+        },
+        {
+          "id": "Panel_2",
+          "type": "line",
+          "title": "Logs",
+          "description": "Span-derived log lines per interval.",
+          "config": {
+            "show_legends": true,
+            "decimals": 1,
+            "connect_nulls": false
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT histogram(_timestamp) AS x_axis, count(*) AS log_lines FROM \"graft_ai_llm_logs\" GROUP BY x_axis ORDER BY x_axis",
+              "customQuery": true,
+              "vrlFunctionQuery": "",
+              "fields": {
+                "stream": "graft_ai_llm_logs",
+                "stream_type": "logs",
+                "x": [
+                  {
+                    "label": "Time",
+                    "alias": "x_axis",
+                    "column": "x_axis",
+                    "color": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "Log lines",
+                    "alias": "log_lines",
+                    "column": "log_lines",
+                    "color": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "type": "group",
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100
+              }
+            }
+          ],
+          "layout": {
+            "x": 96,
+            "y": 0,
+            "w": 96,
+            "h": 16,
+            "i": 2
+          }
+        },
+        {
+          "id": "Panel_3",
+          "type": "table",
+          "title": "Requests and HTTP errors",
+          "description": "From metrics (not sampled). HTTP error: status 4xx or 5xx. Span-level errors are in the tables below.",
+          "config": {
+            "show_legends": true,
+            "decimals": 1,
+            "connect_nulls": false
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT sum(value) AS requests, sum(CASE WHEN status_code LIKE '4%' OR status_code LIKE '5%' THEN value ELSE 0 END) AS http_errors, round(100.0 * sum(CASE WHEN status_code LIKE '4%' OR status_code LIKE '5%' THEN value ELSE 0 END) / sum(value), 2) AS http_error_rate_percent FROM \"ai_gateway_requests_total\"",
+              "customQuery": true,
+              "vrlFunctionQuery": "",
+              "fields": {
+                "stream": "ai_gateway_requests_total",
+                "stream_type": "metrics",
+                "x": [
+                  {
+                    "label": "Requests",
+                    "alias": "requests",
+                    "column": "requests",
+                    "color": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "HTTP errors",
+                    "alias": "http_errors",
+                    "column": "http_errors",
+                    "color": null
+                  },
+                  {
+                    "label": "HTTP error rate (%)",
+                    "alias": "http_error_rate_percent",
+                    "column": "http_error_rate_percent",
+                    "color": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "type": "group",
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 16,
+            "w": 96,
+            "h": 16,
+            "i": 3
+          }
+        },
+        {
+          "id": "Panel_4",
+          "type": "line",
+          "title": "Request latency (ms)",
+          "description": "P50 and P95 duration of request spans.",
+          "config": {
+            "show_legends": true,
+            "decimals": 1,
+            "connect_nulls": false
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT histogram(_timestamp) AS x_axis, approx_percentile_cont(duration, 0.5) / 1000.0 AS p50_ms, approx_percentile_cont(duration, 0.95) / 1000.0 AS p95_ms FROM \"default\" WHERE graft_ai_request_span = 'true' GROUP BY x_axis ORDER BY x_axis",
+              "customQuery": true,
+              "vrlFunctionQuery": "",
+              "fields": {
+                "stream": "default",
+                "stream_type": "traces",
+                "x": [
+                  {
+                    "label": "Time",
+                    "alias": "x_axis",
+                    "column": "x_axis",
+                    "color": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "P50",
+                    "alias": "p50_ms",
+                    "column": "p50_ms",
+                    "color": null
+                  },
+                  {
+                    "label": "P95",
+                    "alias": "p95_ms",
+                    "column": "p95_ms",
+                    "color": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "type": "group",
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100
+              }
+            }
+          ],
+          "layout": {
+            "x": 96,
+            "y": 16,
+            "w": 96,
+            "h": 16,
+            "i": 4
+          }
+        },
+        {
+          "id": "Panel_5",
+          "type": "table",
+          "title": "Services",
+          "description": "Activity per service.name.",
+          "config": {
+            "show_legends": true,
+            "decimals": 1,
+            "connect_nulls": false
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT service_name, count(distinct(trace_id)) AS traces, count(*) AS spans, sum(CASE WHEN span_status = 'ERROR' THEN 1 ELSE 0 END) AS error_spans, max(_timestamp) AS last_seen FROM \"default\" GROUP BY service_name ORDER BY traces DESC",
+              "customQuery": true,
+              "vrlFunctionQuery": "",
+              "fields": {
+                "stream": "default",
+                "stream_type": "traces",
+                "x": [
+                  {
+                    "label": "Service",
+                    "alias": "service_name",
+                    "column": "service_name",
+                    "color": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "Traces",
+                    "alias": "traces",
+                    "column": "traces",
+                    "color": null
+                  },
+                  {
+                    "label": "Spans",
+                    "alias": "spans",
+                    "column": "spans",
+                    "color": null
+                  },
+                  {
+                    "label": "Error spans",
+                    "alias": "error_spans",
+                    "column": "error_spans",
+                    "color": null
+                  },
+                  {
+                    "label": "Last seen",
+                    "alias": "last_seen",
+                    "column": "last_seen",
+                    "color": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "type": "group",
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 32,
+            "w": 192,
+            "h": 14,
+            "i": 5
+          }
+        },
+        {
+          "id": "Panel_6",
+          "type": "table",
+          "title": "Span names (agent and tool activity)",
+          "description": "Grouped by span name. Agent and session attributes are not collected, so they cannot be broken down here.",
+          "config": {
+            "show_legends": true,
+            "decimals": 1,
+            "connect_nulls": false
+          },
+          "queryType": "sql",
+          "queries": [
+            {
+              "query": "SELECT operation_name, count(*) AS spans, sum(CASE WHEN span_status = 'ERROR' THEN 1 ELSE 0 END) AS error_spans, round(avg(duration) / 1000.0, 1) AS avg_ms, approx_percentile_cont(duration, 0.95) / 1000.0 AS p95_ms FROM \"default\" GROUP BY operation_name ORDER BY spans DESC LIMIT 50",
+              "customQuery": true,
+              "vrlFunctionQuery": "",
+              "fields": {
+                "stream": "default",
+                "stream_type": "traces",
+                "x": [
+                  {
+                    "label": "Span name",
+                    "alias": "operation_name",
+                    "column": "operation_name",
+                    "color": null
+                  }
+                ],
+                "y": [
+                  {
+                    "label": "Spans",
+                    "alias": "spans",
+                    "column": "spans",
+                    "color": null
+                  },
+                  {
+                    "label": "Error spans",
+                    "alias": "error_spans",
+                    "column": "error_spans",
+                    "color": null
+                  },
+                  {
+                    "label": "Avg (ms)",
+                    "alias": "avg_ms",
+                    "column": "avg_ms",
+                    "color": null
+                  },
+                  {
+                    "label": "P95 (ms)",
+                    "alias": "p95_ms",
+                    "column": "p95_ms",
+                    "color": null
+                  }
+                ],
+                "z": [],
+                "breakdown": [],
+                "filter": {
+                  "type": "group",
+                  "filterType": "group",
+                  "logicalOperator": "AND",
+                  "conditions": []
+                }
+              },
+              "config": {
+                "promql_legend": "",
+                "layer_type": "scatter",
+                "weight_fixed": 1,
+                "limit": 0,
+                "min": 0,
+                "max": 100
+              }
+            }
+          ],
+          "layout": {
+            "x": 0,
+            "y": 46,
+            "w": 192,
+            "h": 18,
+            "i": 6
+          }
+        }
+      ]
+    }
+  ],
+  "variables": {
+    "list": [],
+    "showDynamicFilters": false
+  }
+}

@@ -21,6 +21,17 @@ type lokiPayload struct {
 var canonicalLokiLabels = []string{"model", "status_code", "env", "gateway"}
 
 func EncodeLoki(records []spanlogs.JSONLogRecord) ([]byte, error) {
+	return encodeLokiWithStreamName(records, "")
+}
+
+// EncodeOpenObserveLoki encodes log records for OpenObserve's Loki-compatible
+// push endpoint. It adds the required o2_stream_name label while preserving the
+// canonical Loki labels used by the existing pipeline.
+func EncodeOpenObserveLoki(records []spanlogs.JSONLogRecord, streamName string) ([]byte, error) {
+	return encodeLokiWithStreamName(records, streamName)
+}
+
+func encodeLokiWithStreamName(records []spanlogs.JSONLogRecord, streamName string) ([]byte, error) {
 	if len(records) == 0 {
 		return nil, nil
 	}
@@ -34,8 +45,12 @@ func EncodeLoki(records []spanlogs.JSONLogRecord) ([]byte, error) {
 			timestamp = uint64(time.Now().UnixNano())
 		}
 		timestampStr := strconv.FormatUint(timestamp, 10)
+		labels := canonicalLabels(record.Labels)
+		if streamName != "" {
+			labels["o2_stream_name"] = streamName
+		}
 		payload.Streams = append(payload.Streams, lokiStream{
-			Stream: canonicalLabels(record.Labels),
+			Stream: labels,
 			Values: [][2]string{{timestampStr, string(record.Serialized)}},
 		})
 	}

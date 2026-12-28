@@ -1,4 +1,4 @@
-.PHONY: install fmt validate test typecheck plan apply dev deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke analytics-secrets analytics-credentials-migrate-plan analytics-credentials-migrate analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-test-up analytics-test-migrate analytics-test-integration analytics-test-down analytics-collect analytics-analyze analytics-metabase-secrets analytics-metabase-up analytics-metabase-down analytics-metabase-status analytics-metabase-setup analytics-metabase-auth analytics-metabase-inventory analytics-metabase-plan analytics-metabase-apply analytics-metabase-dashboard-status analytics-scheduler-install analytics-scheduler-enable analytics-scheduler-disable analytics-scheduler-status analytics-scheduler-run
+.PHONY: install fmt validate test typecheck plan apply dev deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke openobserve-up openobserve-enable openobserve-disable openobserve-down openobserve-logs openobserve-smoke openobserve-status analytics-secrets analytics-credentials-migrate-plan analytics-credentials-migrate analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-test-up analytics-test-migrate analytics-test-integration analytics-test-down analytics-collect analytics-analyze analytics-metabase-secrets analytics-metabase-up analytics-metabase-down analytics-metabase-status analytics-metabase-setup analytics-metabase-auth analytics-metabase-inventory analytics-metabase-plan analytics-metabase-apply analytics-metabase-dashboard-status analytics-scheduler-install analytics-scheduler-enable analytics-scheduler-disable analytics-scheduler-status analytics-scheduler-run
 
 XDG_CONFIG_HOME ?= $(HOME)/.config
 ANALYTICS_SECRET_DIR ?= $(XDG_CONFIG_HOME)/graft-ai/analytics
@@ -10,6 +10,11 @@ ANALYTICS_TEST_ENV = ANALYTICS_TEST_DATABASE=1 ANALYTICS_DB_HOST=127.0.0.1 ANALY
 ANALYTICS_CLI = cd analytics && ANALYTICS_SECRET_DIR="$(abspath $(ANALYTICS_SECRET_DIR))" npm run cli --
 ANALYTICS_SOURCE_SECRET_DIR ?=
 METABASE_SOURCE_SECRET_DIR ?=
+
+# Optional local Compose flags (e.g. `-f my-subnet.yml`) applied after the tracked files.
+OTEL_COMPOSE_FLAGS ?=
+OTEL_COMPOSE = docker compose -f deploy/otel/docker-compose.yml $(OTEL_COMPOSE_FLAGS)
+OPENOBSERVE_COMPOSE = docker compose -f deploy/otel/docker-compose.yml -f deploy/otel/docker-compose.openobserve.yml $(OTEL_COMPOSE_FLAGS) --profile openobserve
 
 OTEL_PAYLOAD_STORE ?= d1
 OTEL_PAYLOAD_R2_DRAIN ?= false
@@ -46,6 +51,7 @@ test:
 	node --test tests/otel-worker-smoke.test.mjs
 	$(MAKE) otel-validate
 	node --test tests/otel-smoke-retry.test.mjs
+	node --test tests/openobserve-local.test.mjs
 	bash tests/setup-free-tier.test.sh
 	bash tests/manage-cloudflare-logpush-job.test.sh
 	bash tests/compose-smoke-cleanup.test.sh
@@ -66,6 +72,34 @@ otel-validate: otel-node-preflight
 
 otel-smoke: otel-validate
 	bash deploy/otel/tests/compose-smoke.test.sh
+
+openobserve-up:
+	bash deploy/otel/scripts/prepare-openobserve-credentials.sh root
+	$(OPENOBSERVE_COMPOSE) up -d openobserve
+
+# Starts any missing existing backend without recreating running ones, then
+# recreates only Alloy with OpenObserve delivery.
+openobserve-enable:
+	bash deploy/otel/scripts/prepare-openobserve-credentials.sh
+	$(OTEL_COMPOSE) up -d --no-recreate tempo loki prometheus
+	$(OPENOBSERVE_COMPOSE) -f deploy/otel/docker-compose.openobserve-delivery.yml up -d --build --no-deps alloy
+
+openobserve-disable:
+	$(OTEL_COMPOSE) up -d --no-deps alloy
+
+# Stops and removes the OpenObserve container only; other services and all
+# volumes are left alone.
+openobserve-down:
+	$(OPENOBSERVE_COMPOSE) rm --stop --force openobserve
+
+openobserve-logs:
+	$(OPENOBSERVE_COMPOSE) logs -f openobserve
+
+openobserve-smoke: otel-validate
+	bash deploy/otel/tests/openobserve-compose-smoke.test.sh
+
+openobserve-status:
+	$(OPENOBSERVE_COMPOSE) ps openobserve alloy
 
 otel-worker-test:
 	cd workers && npm run test:otel

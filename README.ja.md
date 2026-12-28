@@ -97,6 +97,7 @@ proxy で最も重要な設定は `workers/wrangler.proxy.jsonc` の `CF_ACCOUNT
 - [Provider metrics](docs/provider-metrics.md) — provider metrics integration
 - [Ollama Cloud reset metrics](docs/ollama-cloud.md) — scheduled reset-window metrics
 - [Development Analytics](docs/development-analytics.md) — local GitHub review / provider usage collection
+- [OpenObserve ローカル統合](docs/openobserve-local-integration.ja.md) — 任意のセルフホスト OpenObserve backend
 
 ## Development
 

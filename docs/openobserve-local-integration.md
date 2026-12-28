@@ -1,0 +1,268 @@
+# Local OpenObserve Integration
+
+[日本語](openobserve-local-integration.ja.md)
+
+Run OpenObserve OSS v1.3.0 (AGPL-3.0) next to the self-hosted OTel stack and
+send Alloy's traces, logs and metrics to it. Tempo, Loki, Prometheus, Grafana,
+Analytics PostgreSQL and Metabase stay in place.
+
+## Prerequisites
+
+- Docker with Compose v2.24.4 or later, plus `make`, `curl`, `jq` and `openssl`.
+- The existing stack's secrets under `deploy/otel/secrets/`
+  (`otel_ingest_token`, `otel_hmac_key`, `grafana_admin_password`). See
+  [Free Tier AI Gateway + OTel](free-tier-ai-gateway-otel.md).
+- Run all commands from the repository root.
+
+## First start
+
+```bash
+make openobserve-up      # creates the root login if missing, starts OpenObserve
+make openobserve-enable  # creates Alloy's token if missing, enables delivery
+```
+
+`openobserve-up` creates the `graft-ai-otel` network when it does not exist.
+`openobserve-enable` starts Tempo, Loki and Prometheus if they are not running
+(without recreating running ones), rebuilds Alloy from the current source and
+recreates it.
+
+The UI is at `http://127.0.0.1:5080`. The login is in
+`deploy/otel/secrets/openobserve.env`.
+
+Both commands are safe to repeat. Neither prints a credential.
+
+| File in `deploy/otel/secrets/` | Content | Used by |
+| --- | --- | --- |
+| `openobserve.env` | Root login (generated once, never overwritten) | OpenObserve, setup |
+| `openobserve-alloy.env` | Alloy's `Authorization` header only | Alloy |
+| `openobserve-alloy.env.previous` | The header that was last replaced | Nothing |
+
+To choose the root e-mail, set `OPENOBSERVE_ROOT_EMAIL` before the first
+`openobserve-up`.
+
+## Enable, disable, start, stop
+
+| Task | Command |
+| --- | --- |
+| Enable delivery | `make openobserve-enable` |
+| Disable delivery | `make openobserve-disable` |
+| Start OpenObserve | `make openobserve-up` |
+| Stop and remove only the OpenObserve container | `make openobserve-down` |
+| Show state | `make openobserve-status` |
+| Follow OpenObserve logs | `make openobserve-logs` |
+| Isolated end-to-end test | `make openobserve-smoke` |
+
+To retire OpenObserve, disable delivery first, then stop it. If OpenObserve is
+stopped while delivery is enabled, Alloy keeps retrying and dropping its
+OpenObserve data.
+
+Delivery is defined in `deploy/otel/docker-compose.openobserve-delivery.yml`.
+**Running `docker compose -f deploy/otel/docker-compose.yml up -d` by itself
+recreates Alloy without it**, which silently disables delivery. Run
+`make openobserve-enable` afterwards.
+
+Enabling or disabling recreates Alloy. Ingestion is briefly unavailable, and
+data still queued in Alloy for any backend can be lost.
+
+## Delivery and data scope
+
+OpenObserve delivery is opt-in. With its three endpoint variables unset, Alloy
+does not create OpenObserve destinations. The backend receives the same
+redacted, allowlisted output as the existing pipeline. Trace and log delivery
+shares the existing sampler; metrics retain their sampling-independent
+aggregation. The backend cannot opt into additional payload fields.
+
+Traces and metrics use OTLP/HTTP protobuf. Logs use the existing Loki push format
+and the `graft_ai_llm_logs` stream with `model`, `status_code`, `env`, and
+`gateway` labels. OpenObserve has separate in-memory backend queues; the existing
+Tempo, Loki and Prometheus queues and destinations remain independent. Queues do
+not survive an Alloy restart.
+
+### Settings
+
+Export these in the shell or pass them to `make`. The credential script does not
+read `deploy/otel/.env`.
+
+| Variable | Default |
+| --- | --- |
+| `OPENOBSERVE_HTTP_PORT` | `5080` (bound to `127.0.0.1`) |
+| `OPENOBSERVE_ORG` | `default` |
+| `OPENOBSERVE_CPU_LIMIT` / `OPENOBSERVE_MEMORY_LIMIT` | `1.0` / `2G` |
+| `OPENOBSERVE_TOKEN_NAME` | `graft-ai-alloy` |
+| `OTEL_COMPOSE_FLAGS` | empty; extra Compose files, such as the override below |
+
+### Subnet conflicts
+
+The stack uses `172.30.0.0/24`. If Docker reports `Pool overlaps`, keep a local,
+untracked override that moves the subnet together with the addresses that depend
+on it:
+
+```yaml
+# my-subnet.yml
+services:
+  alloy:
+    environment:
+      OTEL_TRUSTED_PROXY_CIDRS: 192.168.250.10/32
+  cloudflared:
+    networks:
+      otel:
+        ipv4_address: 192.168.250.10
+  smoke:
+    networks:
+      otel:
+        ipv4_address: 192.168.250.20
+networks:
+  otel:
+    ipam:
+      config: !override
+        - subnet: 192.168.250.0/24
+```
+
+Pass `OTEL_COMPOSE_FLAGS="-f my-subnet.yml"` to **every** `make openobserve-*`
+command.
+
+## Dashboard
+
+Import `deploy/otel/openobserve/dashboards/llm-overview.json` in the UI:
+**Dashboards → Import → upload the file → Import**. Each import creates a new
+copy, so delete the old one first when updating.
+
+It refreshes every 30 seconds and shows the last hour.
+
+| Panel | Source and meaning |
+| --- | --- |
+| Traces, Logs | Count per interval |
+| Requests and HTTP errors | Metrics; errors are HTTP 4xx and 5xx |
+| Request latency | P50 and P95 of request spans |
+| Services | Traces, spans, error spans and last seen per `service.name` |
+| Span names | Count, errors and duration per span name |
+
+Trace-based panels cover sampled traces only (`OTEL_SAMPLING_RATE`). A panel
+reports an error until its stream has received data.
+
+## Token scope and revocation
+
+Alloy uses an organization **ingestion token**. It can send data; reading,
+searching, user, dashboard and token APIs return `401`. It is not the root login.
+For OpenObserve OSS v1.3.0, the token value (prefixed `o2oi_`) is the Basic-auth
+password and the non-email token name is the username. The setup script sends
+root credentials only to an HTTP loopback URL for local setup. It rejects
+email-shaped token names and user/service-account credentials. Alloy disables
+only the optional OpenObserve destinations when the token authorization or an
+optional endpoint is missing or malformed; Tempo, Loki and Prometheus remain
+configured.
+
+Setup, smoke, and Alloy's OpenObserve clients ignore proxy environment/configuration
+and do not follow redirects. This constrains these requests only; it is not a
+process-wide or container-wide egress-isolation guarantee.
+
+OpenObserve also creates an enabled token named `default`, which graft-ai does
+not use. Disable it the same way if nothing else needs it.
+
+OpenObserve cannot delete or rotate these tokens through this API; disable and
+replace them. `curl` prompts for the root password:
+
+```bash
+curl -fsS -u '<root e-mail>' -X PATCH \
+  -H 'Content-Type: application/json' -d '{"enabled": false}' \
+  "http://127.0.0.1:${OPENOBSERVE_HTTP_PORT:-5080}/api/${OPENOBSERVE_ORG:-default}/ingestion-tokens/${OPENOBSERVE_TOKEN_NAME:-graft-ai-alloy}" &&
+  OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
+```
+
+Disabling takes effect immediately. Later runs keep the working replacement
+without repeating the variable.
+
+## Volumes and data
+
+- Data lives in the persistent `graft-ai-otel_openobserve-data` volume. Compose
+  currently sets `ZO_COMPACT_DATA_RETENTION_DAYS=30`, but actual payload
+  retention has not been verified and no Owner approval record for a 30-day
+  exception was found. This is an unverified configuration value, not a
+  retention guarantee.
+- **Do not run `docker compose down -v` or `docker volume rm`** on this stack.
+  `make openobserve-down` keeps all volumes.
+- The volume keeps the root login it was first started with. Keep
+  `openobserve.env` with it; a newly generated file cannot log in.
+- A backup and restore procedure has not been verified.
+
+## Network traffic
+
+In normal operation OpenObserve needs no outbound connection. The Compose file
+sets:
+
+| Setting | Without it |
+| --- | --- |
+| `ZO_TELEMETRY=false` | Usage telemetry to `e1.zinclabs.dev` |
+| `ZO_MMDB_DISABLE_DOWNLOAD=true` | GeoIP database checks and downloads from `geoip.zinclabs.dev` |
+| `ZO_MODEL_PRICING_ENABLED=false` | Model price list from `raw.githubusercontent.com` at start and every 6 hours |
+
+The last two are plain `GET` requests with no telemetry content; they expose the
+host's IP address and timing. Disabling them removes GeoIP enrichment and
+OpenObserve's own cost calculation. graft-ai uses neither: it sends no client IP
+and reports cost itself. Pulling images and building Alloy still need network
+access.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Nothing arrives | `docker compose -f deploy/otel/docker-compose.yml logs alloy` for `backend request failed backend=openobserve-…` |
+| Failures by cause | Prometheus metric `otel_backend_export_failures_total` (`backend`, `status_class`), via Grafana |
+| `status=401` | Run `make openobserve-enable`; for a disabled token see above |
+| `Root login was rejected` | `openobserve.env` does not match the volume; restore the original |
+| Results differ between runs, random `401` | Two stacks share one Docker network, so `alloy` or `openobserve` resolves to either. Each stack needs its own network |
+| `Pool overlaps` | See subnet conflicts |
+| Empty panels | Time range, sampling, and whether delivery is enabled |
+
+`make openobserve-smoke` creates a per-run Compose project, network, volume and
+temporary credentials. It cleans only that run's project after it has attempted
+startup. A port or subnet conflict fails the smoke run; it must not remove
+another project or volume. The default subnet is `172.28.231.0/24`; change the
+prefix with `OPENOBSERVE_SMOKE_SUBNET_PREFIX`.
+
+## Rollback
+
+```bash
+make openobserve-disable
+make openobserve-down
+```
+
+Tempo, Loki and Prometheus delivery continues. The OpenObserve volume,
+credentials and dashboards are kept; `make openobserve-up` and
+`make openobserve-enable` bring them back.
+
+## Limitations
+
+- **Data is lost during an OpenObserve outage and is not sent again.** Each item
+  is tried three times within seconds (a hanging server adds a 10-second timeout
+  per try). Queues are in memory and do not survive an Alloy restart. Other
+  backends are unaffected.
+- HTTP status is not searchable on OpenObserve traces: OpenObserve uses the
+  `status_code` column for the span status. Metrics and Tempo keep the HTTP
+  status.
+- Agent name, session ID and tool name are not collected (existing attribute
+  allowlist). Span names and parent-child links are the only agent view.
+- Trace-log correlation searches `trace_id` inside the log `message`.
+- An OTLP HTTP 200 can report partial success. The Alloy dispatcher observes
+  only bounded response fields and does not retry a partially accepted request;
+  error text is not logged. Loki push responses use their separate HTTP contract.
+- Not verified: high load, 30-day retention, duplicate or malformed input,
+  access through Cloudflare Tunnel.
+
+## Future publication through Cloudflare
+
+Not configured or authorized by this local integration. This is a future
+checklist, not approval to publish. If publication is separately approved, keep
+this policy:
+
+1. Use the Cloudflare **Free** plan with the existing managed Tunnel. Confirm the
+   current plan limits first; do not add paid or usage-based features.
+2. Create the Cloudflare **Access** application **before** the public hostname.
+   Deny by default and allow only named owner identities, for every path
+   including `/api/`.
+3. Point the hostname to `http://openobserve:5080`. Keep the host port on
+   `127.0.0.1`.
+4. Keep the OpenObserve login as a second layer. Do not publish the root or
+   ingestion credential.
+5. Alloy keeps delivering over the internal network; do not expose an
+   OpenObserve ingestion path for it.

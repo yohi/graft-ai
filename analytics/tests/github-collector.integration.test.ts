@@ -24,7 +24,10 @@ test(
   { skip: !runIntegration },
   async () => {
     const collector = await createPool("collector");
-    const observedAt = new Date("2026-12-13T03:00:00Z");
+    // Only runs started within the last 24 hours of the database's now() are
+    // resumed, so derive the run times from that clock rather than a fixed date.
+    const clock = await collector.query<{ now: Date }>("SELECT now() AS now");
+    const observedAt = clock.rows[0]!.now;
     let graphqlRequests = 0;
     let commentPageTwoRequests = 0;
     const commentPageCursors: Array<string | null> = [];
@@ -201,7 +204,7 @@ test(
         collector,
         client,
         [target],
-        new Date("2026-12-13T03:10:00Z"),
+        new Date(observedAt.getTime() + 10 * 60 * 1000),
       );
       runIds.push(second.runId);
       assert.equal(first.status, "partial");

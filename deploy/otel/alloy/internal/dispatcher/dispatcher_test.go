@@ -1,10 +1,13 @@
 package dispatcher
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -145,5 +148,44 @@ func TestDispatcher_records_unconfigured_backend_drop_reason(t *testing.T) {
 	snapshot := dispatcher.SnapshotAt(time.Unix(3, 0))
 	if snapshot.Drops[Loki] != 1 || snapshot.DropReasons[Loki]["backend_unconfigured"] != 1 {
 		t.Fatalf("drop metrics = %#v, want backend_unconfigured reason", snapshot)
+	}
+}
+
+func TestDispatcher_failure_log_omits_response_body_and_url(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		// Backends may echo rejected telemetry back in their error responses.
+		writer.WriteHeader(http.StatusBadRequest)
+		_, _ = io.Copy(writer, request.Body)
+	}))
+	defer server.Close()
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	dispatcher, err := NewDispatcher(DispatcherConfig{
+		Client: &http.Client{Timeout: time.Second},
+		Backends: map[Backend]BackendConfig{
+			OpenObserveLogs: {URL: server.URL + "/push?key=query-secret", MaxItems: 1, MaxBytes: 1024},
+		},
+	})
+	if err != nil {
+		t.Fatalf("new dispatcher: %v", err)
+	}
+	dispatcher.Start(context.Background())
+	dispatcher.Handoff(Output{Backend: OpenObserveLogs, TraceID: "trace", Payload: []byte("ingested-telemetry"), ContentType: "application/json"})
+	dispatcher.Close()
+
+	output := logs.String()
+	for _, forbidden := range []string{"ingested-telemetry", "query-secret"} {
+		if strings.Contains(output, forbidden) {
+			t.Fatalf("failure log leaked %q: %s", forbidden, output)
+		}
+	}
+	for _, required := range []string{"backend=openobserve-logs", "status=400"} {
+		if !strings.Contains(output, required) {
+			t.Fatalf("failure log is missing %q: %s", required, output)
+		}
 	}
 }

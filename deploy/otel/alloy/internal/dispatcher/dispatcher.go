@@ -201,12 +201,13 @@ func (d *Dispatcher) send(ctx context.Context, backend Backend, config BackendCo
 		return fmt.Errorf("send %s output: %w", backend, err)
 	}
 	defer response.Body.Close()
-	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxDrainBytes))
-	if err != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, maxDrainBytes)); err != nil {
 		return fmt.Errorf("read %s response: %w", backend, err)
 	}
 	if response.StatusCode >= http.StatusBadRequest {
-		slog.ErrorContext(ctx, "backend request failed", "backend", backend, "url", config.URL, "status", response.StatusCode, "body", string(responseBody))
+		// Never log the response body or URL: backends can echo ingested
+		// telemetry back, and endpoint URLs may carry credentials.
+		slog.ErrorContext(ctx, "backend request failed", "backend", backend, "status", response.StatusCode)
 		return &HTTPError{Status: response.StatusCode}
 	}
 	return nil

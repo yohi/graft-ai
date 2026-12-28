@@ -65,6 +65,20 @@ func TestRequestSelector_elects_cf_aig_request_internal_root_span(t *testing.T) 
 	}
 }
 
+func TestRequestSelector_recognizes_uppercase_server_enum_after_redaction(t *testing.T) {
+	span := testSpan("00112233445566778899aabbccddeeff", "0112233445566778", 10, map[string]json.RawMessage{
+		"span.kind": raw(`"SERVER"`),
+	})
+	redacted, _ := redaction.NewRedactor().Redact(span.Span)
+	selector := NewDefaultRequestSelector()
+	selector.AddAt(redacted, time.Unix(100, 0))
+
+	traces := selector.FlushAll()
+	if len(traces) != 1 || !traces[0].HasRequestSpan {
+		t.Fatalf("traces = %#v, want one selected server request", traces)
+	}
+}
+
 func TestRequestSelector_rejects_cf_aig_request_child_span_with_empty_parent_span_id_attribute(t *testing.T) {
 	selector, err := NewRequestSelector(10_000, 64*1024*1024, time.Second)
 	if err != nil {

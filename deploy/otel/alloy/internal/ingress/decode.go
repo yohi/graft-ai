@@ -100,6 +100,7 @@ func normalizeAttributes(attributes map[string]json.RawMessage, span *tracepb.Sp
 		{canonical: "output_tokens", aliases: []string{"gen_ai.usage.output_tokens"}},
 		{canonical: "total_tokens", aliases: []string{"gen_ai.usage.total_tokens"}},
 		{canonical: "cost_usd", aliases: []string{"gen_ai.usage.cost", "gen_ai.usage.cost_usd"}},
+		{canonical: "duration_ms", aliases: []string{"gen_ai.duration_ms"}},
 		{canonical: "status_code", aliases: []string{"http.response.status_code"}},
 	} {
 		if _, ok := attributes[alias.canonical]; ok {
@@ -146,6 +147,9 @@ func attributeMap(attributes []*commonpb.KeyValue) map[string]json.RawMessage {
 	result := make(map[string]json.RawMessage, len(attributes))
 	for _, attribute := range attributes {
 		if attribute == nil || attribute.GetKey() == "" {
+			continue
+		}
+		if _, isBytesValue := attribute.GetValue().GetValue().(*commonpb.AnyValue_BytesValue); isBytesValue {
 			continue
 		}
 		result[attribute.GetKey()] = anyValueJSON(attribute.GetValue())

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -90,7 +91,7 @@ func sanitizeAttributes(attributes map[string]json.RawMessage, status RedactionS
 		if !ok {
 			status.PayloadDropped = true
 			if status.PayloadDropReason == "" {
-				status.PayloadDropReason = "unsafe_attribute_dropped"
+				status.PayloadDropReason = attributeDropReason(key)
 			}
 			continue
 		}
@@ -138,6 +139,7 @@ var safeAttributeKeys = map[string]bool{
 	"total_tokens":                true,
 	"cost_usd":                    true,
 	"duration_ms":                 true,
+	"gen_ai.duration_ms":          true,
 	"gen_ai.provider.name":        true,
 	"gen_ai.model.provider":       true,
 	"gen_ai.system":               true,
@@ -171,32 +173,47 @@ var safeRequestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 func sanitizeAttributeValue(key string, value json.RawMessage) (json.RawMessage, bool) {
 	switch key {
-	case "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens", "gen_ai.usage.cost", "gen_ai.usage.cost_usd", "input_tokens", "output_tokens", "total_tokens", "cost_usd", "duration_ms", "status_code", "http.response.status_code":
+	case "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens", "gen_ai.usage.cost", "gen_ai.usage.cost_usd", "gen_ai.duration_ms", "input_tokens", "output_tokens", "total_tokens", "cost_usd", "duration_ms", "status_code", "http.response.status_code":
 		number, ok := finiteNonnegativeNumber(value)
 		if !ok {
 			return nil, false
 		}
-		if isIntegerAttribute(key) && math.Trunc(number) != number {
+		if isIntegerAttribute(key) && !exactInteger(value) {
 			return nil, false
 		}
-		return json.RawMessage(strconv.FormatFloat(number, 'f', -1, 64)), true
+		if len(bytes.TrimSpace(value)) > 0 && bytes.TrimSpace(value)[0] == '"' {
+			return json.RawMessage(strconv.FormatFloat(number, 'f', -1, 64)), true
+		}
+		return append(json.RawMessage(nil), bytes.TrimSpace(value)...), true
 	case "graft_ai.request_span":
 		if bytes.Equal(bytes.TrimSpace(value), []byte("true")) || bytes.Equal(bytes.TrimSpace(value), []byte("false")) {
 			return append(json.RawMessage(nil), bytes.TrimSpace(value)...), true
 		}
 		return nil, false
-	case "span.kind", "status":
+	case "span.kind":
 		var text string
 		if json.Unmarshal(value, &text) != nil {
 			return nil, false
 		}
-		allowed := key == "status" && (text == "OK" || text == "ERROR" || text == "UNSET") ||
-			key == "span.kind" && (text == "internal" || text == "server" || text == "client" || text == "producer" || text == "consumer" || text == "unspecified")
-		if !allowed {
+		switch strings.ToLower(text) {
+		case "internal", "server", "client", "producer", "consumer", "unspecified":
+			encoded, err := json.Marshal(strings.ToLower(text))
+			return encoded, err == nil
+		default:
 			return nil, false
 		}
-		encoded, err := json.Marshal(text)
-		return encoded, err == nil
+	case "status":
+		var text string
+		if json.Unmarshal(value, &text) != nil {
+			return nil, false
+		}
+		switch strings.ToUpper(text) {
+		case "OK", "ERROR", "UNSET":
+			encoded, err := json.Marshal(strings.ToUpper(text))
+			return encoded, err == nil
+		default:
+			return nil, false
+		}
 	case "parent_span_id":
 		var text string
 		if json.Unmarshal(value, &text) != nil || text != "" && !hexIDPattern.MatchString(text) {
@@ -238,11 +255,51 @@ func safeStringAttribute(value json.RawMessage, maxLength int) (json.RawMessage,
 }
 
 func finiteNonnegativeNumber(value json.RawMessage) (float64, bool) {
+	trimmed := bytes.TrimSpace(value)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false
+	}
+	if trimmed[0] == '"' {
+		var text string
+		if json.Unmarshal(trimmed, &text) != nil || text == "" {
+			return 0, false
+		}
+		number, err := strconv.ParseFloat(text, 64)
+		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+			return 0, false
+		}
+		return number, true
+	}
 	var number float64
-	if json.Unmarshal(value, &number) != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+	if json.Unmarshal(trimmed, &number) != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
 		return 0, false
 	}
 	return number, true
+}
+
+func exactInteger(value json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(value)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if trimmed[0] == '"' {
+		var text string
+		if json.Unmarshal(trimmed, &text) != nil {
+			return false
+		}
+		trimmed = []byte(text)
+	}
+	rational, ok := new(big.Rat).SetString(string(trimmed))
+	return ok && rational.IsInt()
+}
+
+func attributeDropReason(key string) string {
+	switch key {
+	case "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens", "gen_ai.usage.cost", "gen_ai.usage.cost_usd", "gen_ai.duration_ms", "input_tokens", "output_tokens", "total_tokens", "cost_usd", "duration_ms", "status_code", "http.response.status_code":
+		return "numeric_field_invalid"
+	default:
+		return "unsafe_attribute_dropped"
+	}
 }
 
 func isPayloadKey(key string) bool {

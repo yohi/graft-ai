@@ -317,8 +317,21 @@ not drift between implementations.
   representation. Span names are retained only when exactly
   `cf.aig.request`; other names and every Status message are discarded.
   Resource attributes use a separate scalar allowlist. Retained identifier
-  strings continue through credential-pattern redaction, and invalid types or
-  values are dropped.
+  strings continue through credential-pattern redaction. `BytesValue`,
+  `ArrayValue`, `KvlistValue`, and other values that do not match an
+  allowlisted field's scalar type are dropped before Queue handoff; a
+  `BytesValue` is rejected before conversion to a Base64 string.
+- Numeric usage, cost, status-code, and duration attributes must be finite and
+  nonnegative. Null, non-finite, malformed, and fractional values for integer
+  fields are invalid rather than zero. Exact numeric strings remain compatible
+  with the existing numeric projection, and valid zero remains distinct from a
+  missing or invalid value. `gen_ai.duration_ms` is an accepted duration alias.
+  Invalid numeric attributes use the fixed `numeric_field_invalid` reason and
+  never retain their source value.
+- `span.kind` and `status` accept only their fixed enum members and normalize
+  case to the canonical lowercase kind or uppercase status. Unknown enum values
+  are discarded. An explicit canonical attribute retains precedence over a
+  typed OTLP fallback.
 - `payload_dropped=true` with a low-cardinality reason records an unsafe
   attribute or free-form text drop. The raw OTLP request exists transiently in
   receiver memory during authenticated decoding; this contract prevents its

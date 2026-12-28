@@ -3,12 +3,24 @@ package ingress
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/yohi/graft-ai/deploy/otel/alloy/internal/fanout"
+	"github.com/yohi/graft-ai/deploy/otel/alloy/internal/metrics"
 	"github.com/yohi/graft-ai/deploy/otel/alloy/internal/redaction"
+	"github.com/yohi/graft-ai/deploy/otel/alloy/internal/sampling"
+	"github.com/yohi/graft-ai/deploy/otel/alloy/internal/selector"
+	"github.com/yohi/graft-ai/deploy/otel/alloy/internal/wire"
+	collectortracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestReceiver_accepts_protobuf_and_enqueues_asynchronously(t *testing.T) {
@@ -194,6 +206,121 @@ func TestReceiver_enqueues_multiple_spans_from_one_request(t *testing.T) {
 	for index, want := range wantTraceIDs {
 		if envelope.Spans[index].TraceID != want {
 			t.Fatalf("span %d trace ID = %q, want %q", index, envelope.Spans[index].TraceID, want)
+		}
+	}
+}
+
+func TestReceiver_and_wires_do_not_retain_bytes_canaries(t *testing.T) {
+	const paddedCanary = "synthetic-private-canary"
+	const paddedEncoding = "c3ludGhldGljLXByaXZhdGUtY2FuYXJ5"
+	const unpaddedCanary = "abc123xyz"
+	const unpaddedEncoding = "YWJjMTIzeHl6"
+	payload := &collectortracepb.ExportTraceServiceRequest{
+		ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{
+				{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(unpaddedCanary)}}},
+				stringAttribute("service.version", "version-1"),
+			}},
+			ScopeSpans: []*tracepb.ScopeSpans{{
+				Spans: []*tracepb.Span{{
+					TraceId: []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff},
+					SpanId:  []byte{0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78},
+					Name:    "cf.aig.request",
+					Kind:    tracepb.Span_SPAN_KIND_SERVER,
+					Attributes: []*commonpb.KeyValue{
+						{Key: "model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(paddedCanary)}}},
+						{Key: "gen_ai.request.model", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_KvlistValue{KvlistValue: &commonpb.KeyValueList{Values: []*commonpb.KeyValue{
+							{Key: "nested", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: []byte(unpaddedCanary)}}},
+						}}}}},
+						stringAttribute("provider", "provider-a"),
+						intAttribute("status_code", 200),
+						{Key: "cost_usd", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: 0}}},
+						{Key: "gen_ai.duration_ms", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: 125.5}}},
+						stringAttribute("env", "test"),
+						stringAttribute("gateway", "main"),
+					},
+				}},
+			}},
+		}},
+	}
+	body, err := proto.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal OTLP protobuf: %v", err)
+	}
+	receiver, queue := newTestReceiver(t, 2)
+	request := newIngestRequest(t, "http://example.test/v1/traces", body, "application/x-protobuf", "")
+	response := httptest.NewRecorder()
+	receiver.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.Code)
+	}
+	envelope, ok := queue.Dequeue(request.Context())
+	if !ok || len(envelope.Spans) != 1 {
+		t.Fatalf("queue envelope = %#v, ok = %v", envelope, ok)
+	}
+	queueBytes, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requestSelector, err := selector.NewRequestSelector(4, 1<<20, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestSelector.AddAt(envelope.Spans[0], time.Now())
+	selected := requestSelector.FlushAll()
+	sampler, err := sampling.NewSampler("synthetic-canary-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := fanout.NewFanOut(sampler).Trace(selected[0], sampling.MaxRatePPM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Loki) != 1 {
+		t.Fatalf("Loki records = %d, want 1", len(result.Loki))
+	}
+	if got := string(result.Loki[0].Fields["cost_usd"]); got != "0" {
+		t.Fatalf("Loki cost_usd = %s, want explicit zero", got)
+	}
+	if got := string(result.Loki[0].Fields["duration_ms"]); got != "125.5" {
+		t.Fatalf("Loki duration_ms = %s, want alias value 125.5", got)
+	}
+	if len(result.Tempo) != 1 || string(result.Tempo[0].Attributes["duration_ms"]) != "125.5" {
+		t.Fatalf("Tempo attributes = %#v, want duration_ms alias 125.5", result.Tempo)
+	}
+	if got := string(result.Tempo[0].Attributes["cost_usd"]); got != "0" {
+		t.Fatalf("Tempo cost_usd = %s, want explicit zero", got)
+	}
+	durationFound := false
+	for _, sample := range result.Metrics.Samples {
+		if sample.Name == metrics.DurationMetric {
+			durationFound = sample.Value == 0.1255
+		}
+	}
+	if !durationFound {
+		t.Fatalf("metrics = %#v, want 0.1255 seconds from 125.5 ms alias", result.Metrics.Samples)
+	}
+	tempoPayload, err := wire.EncodeTempo(result.Tempo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lokiPayload, err := wire.EncodeLoki(result.Loki)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metricsPayload, err := wire.EncodeMetrics(result.Metrics, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for label, output := range map[string][]byte{
+		"queue": queueBytes, "Tempo": tempoPayload, "Loki": lokiPayload, "metrics": metricsPayload,
+	} {
+		for _, canary := range []string{paddedCanary, paddedEncoding, unpaddedCanary, unpaddedEncoding} {
+			if strings.Contains(string(output), canary) {
+				t.Errorf("%s payload retained a synthetic bytes canary", label)
+			}
 		}
 	}
 }

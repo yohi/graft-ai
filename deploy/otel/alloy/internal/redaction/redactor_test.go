@@ -60,6 +60,113 @@ func TestRedactor_preserves_safe_numeric_usage_metadata(t *testing.T) {
 	}
 }
 
+func TestRedactor_drops_invalid_numeric_values_without_synthesizing_zero(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"input_tokens":       rawJSON(t, `null`),
+		"output_tokens":      rawJSON(t, `""`),
+		"cost_usd":           rawJSON(t, `"not-a-number"`),
+		"gen_ai.duration_ms": rawJSON(t, `null`),
+		"status_code":        rawJSON(t, `-1`),
+	}}
+
+	redacted, status := NewRedactor().Redact(span)
+	for _, key := range []string{"input_tokens", "output_tokens", "cost_usd", "gen_ai.duration_ms", "status_code"} {
+		if _, ok := redacted.Attributes[key]; ok {
+			t.Errorf("invalid numeric attribute %q survived redaction", key)
+		}
+	}
+	if !status.PayloadDropped || status.PayloadDropReason != "numeric_field_invalid" {
+		t.Fatalf("redaction status = %#v, want numeric_field_invalid", status)
+	}
+}
+
+func TestRedactor_preserves_safe_numeric_strings_and_duration_alias(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"input_tokens":       rawJSON(t, `"12"`),
+		"cost_usd":           rawJSON(t, `"0.25"`),
+		"gen_ai.duration_ms": rawJSON(t, `125.5`),
+		"total_tokens":       rawJSON(t, `0`),
+		"gen_ai.usage.cost":  rawJSON(t, `1.7976931348623157e308`),
+	}}
+
+	redacted, status := NewRedactor().Redact(span)
+	if status.PayloadDropped {
+		t.Fatalf("safe numeric metadata was dropped: %#v", status)
+	}
+	for key, want := range map[string]string{
+		"input_tokens":       "12",
+		"cost_usd":           "0.25",
+		"gen_ai.duration_ms": "125.5",
+		"total_tokens":       "0",
+		"gen_ai.usage.cost":  "1.7976931348623157e308",
+	} {
+		if got := string(redacted.Attributes[key]); got != want {
+			t.Errorf("%s = %s, want %s", key, got, want)
+		}
+	}
+}
+
+func TestRedactor_requires_exact_integer_usage_values_without_rounding(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"input_tokens":  rawJSON(t, `9007199254740993`),
+		"output_tokens": rawJSON(t, `9007199254740993.5`),
+	}}
+
+	redacted, _ := NewRedactor().Redact(span)
+	if got := string(redacted.Attributes["input_tokens"]); got != "9007199254740993" {
+		t.Fatalf("large integer input_tokens = %s, want exact integer", got)
+	}
+	if _, ok := redacted.Attributes["output_tokens"]; ok {
+		t.Fatalf("fractional output_tokens survived redaction")
+	}
+}
+
+func TestRedactor_rejects_nonfinite_double_after_decode(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"cost_usd": rawJSON(t, `null`),
+	}}
+	redacted, status := NewRedactor().Redact(span)
+	if _, ok := redacted.Attributes["cost_usd"]; ok {
+		t.Fatal("null representation of a non-finite double survived redaction")
+	}
+	if !status.PayloadDropped || status.PayloadDropReason != "numeric_field_invalid" {
+		t.Fatalf("redaction status = %#v, want numeric_field_invalid", status)
+	}
+}
+
+func TestRedactor_normalizes_only_fixed_enum_attributes(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"span.kind": rawJSON(t, `"SERVER"`),
+		"status":    rawJSON(t, `"error"`),
+		"model":     rawJSON(t, `"model-a"`),
+	}}
+
+	redacted, _ := NewRedactor().Redact(span)
+	if got := string(redacted.Attributes["span.kind"]); got != `"server"` {
+		t.Fatalf("span.kind = %s, want normalized server", got)
+	}
+	if got := string(redacted.Attributes["status"]); got != `"ERROR"` {
+		t.Fatalf("status = %s, want normalized ERROR", got)
+	}
+	if got := string(redacted.Attributes["model"]); got != `"model-a"` {
+		t.Fatalf("model = %s, want model-a", got)
+	}
+}
+
+func TestRedactor_drops_unknown_enum_attributes(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"span.kind": rawJSON(t, `"client supplied detail"`),
+		"status":    rawJSON(t, `"credentials=not-a-valid-enum"`),
+	}}
+
+	redacted, _ := NewRedactor().Redact(span)
+	for _, key := range []string{"span.kind", "status"} {
+		if _, ok := redacted.Attributes[key]; ok {
+			t.Errorf("unknown enum attribute %q survived redaction", key)
+		}
+	}
+}
+
 func TestRedactor_drops_content_aliases_unknown_attributes_and_text_bypasses(t *testing.T) {
 	const body = "synthetic-private-body-7c3d"
 	span := Span{

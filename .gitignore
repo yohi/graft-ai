@@ -37,3 +37,7 @@ deploy/otel/alloy/bin/
 deploy/otel/alloy/alloy-otel
 deploy/otel/secrets/
 deploy/otel/docker-compose.smoke.override.yml
+# Local-only OpenObserve override and throwaway debug scripts
+deploy/otel/docker-compose.openobserve.override.yml
+deploy/otel/scripts/openobserve-smoke-debug.mjs
+deploy/otel/tests/openobserve-debug-compose-smoke.test.sh

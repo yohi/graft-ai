@@ -1,7 +1,8 @@
 # OpenObserve OSS local backend for graft-ai OTel pipeline.
-# This file is optional: run it alongside the main OTel Compose stack to add
-# an OpenObserve backend. It does not modify existing Grafana, Tempo, Loki,
-# Prometheus, Analytics PostgreSQL, or Metabase services or volumes.
+# Always combine with docker-compose.yml, which owns the shared `otel` network.
+# This file adds OpenObserve only; it does not change Grafana, Tempo, Loki,
+# Prometheus, Analytics PostgreSQL or Metabase. Delivery from Alloy is enabled
+# separately by docker-compose.openobserve-delivery.yml.
 name: graft-ai-otel
 
 services:
@@ -9,15 +10,18 @@ services:
     image: public.ecr.aws/zinclabs/openobserve:v1.3.0@sha256:8a7a4e2ea1b7e5ca8b38291e16921ac6c141c2f7370ce45b00e0eb8225c048b9
     profiles: ["openobserve"]
     env_file:
-      - ./secrets/openobserve.env
+      - ${OPENOBSERVE_SECRETS_DIR:-./secrets}/openobserve.env
     environment:
       ZO_LOCAL_MODE: "true"
       ZO_LOCAL_MODE_STORAGE: "disk"
       ZO_DATA_DIR: "/data"
       ZO_DATA_WAL_DIR: "/data/wal"
       ZO_COMPACT_DATA_RETENTION_DAYS: "30"
+      # No outbound traffic in normal operation.
       ZO_TELEMETRY: "false"
       ZO_TELEMETRY_URL: ""
+      ZO_MMDB_DISABLE_DOWNLOAD: "true"
+      ZO_MODEL_PRICING_ENABLED: "false"
       ZO_INGEST_ALLOWED_UPTO: "5"
       ZO_INGEST_ALLOWED_IN_FUTURE: "24"
       # Shorten WAL rotation for faster smoke-test feedback. Tune upward for
@@ -40,8 +44,3 @@ services:
 
 volumes:
   openobserve-data:
-
-networks:
-  otel:
-    name: graft-ai-otel
-    external: true

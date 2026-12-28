@@ -13,20 +13,12 @@ printf 'services:\n' >"${dynamic_override_file}"
 temp_secrets="${temp_dir}/secrets"
 mkdir -p "${temp_secrets}"
 
-# Generate temporary secrets for the isolated smoke stack. Only the OpenObserve
-# root credential must match the real local secret file; the other tokens are
-# self-contained for this test run.
-for required in \
-  "${repo_root}/deploy/otel/secrets/openobserve_root_email" \
-  "${repo_root}/deploy/otel/secrets/openobserve_root_password"; do
-  if [ ! -s "$required" ]; then
-    printf '%s\n' "Missing or empty secret: $required" >&2
-    exit 1
-  fi
-done
-
-cp "${repo_root}/deploy/otel/secrets/openobserve_root_email" "${temp_secrets}/openobserve_root_email"
-cp "${repo_root}/deploy/otel/secrets/openobserve_root_password" "${temp_secrets}/openobserve_root_password"
+# Every secret is ephemeral; the developer's real credentials are never read.
+smoke_root_email="smoke-root@graft-ai.local"
+smoke_root_password="$(openssl rand -hex 16)Aa1!"
+printf 'ZO_ROOT_USER_EMAIL=%s\nZO_ROOT_USER_PASSWORD=%s\n' \
+  "$smoke_root_email" "$smoke_root_password" >"${temp_secrets}/openobserve.env"
+export OPENOBSERVE_SECRETS_DIR="${temp_secrets}"
 printf '%s' 'test-token' >"${temp_secrets}/otel_ingest_token"
 printf '%s' 'test-hmac-key' >"${temp_secrets}/otel_hmac_key"
 printf '%s' 'test-admin-password' >"${temp_secrets}/grafana_admin_password"
@@ -35,12 +27,13 @@ printf '%s' 'unused-tunnel-token' >"${temp_secrets}/cloudflared_token"
 project_name="graft-ai-otel-openobserve-smoke"
 openobserve_host_port="5081"
 openobserve_url="http://127.0.0.1:${openobserve_host_port}"
+# First three octets of the smoke stack's private /24. Override if it collides
+# with another Docker network on this host.
+subnet_prefix="${OPENOBSERVE_SMOKE_SUBNET_PREFIX:-172.28.231}"
 svc_email="alloy@graft-ai.local"
 svc_password="$(openssl rand -base64 32)"
 
-root_email="$(cat "${repo_root}/deploy/otel/secrets/openobserve_root_email")"
-root_password="$(cat "${repo_root}/deploy/otel/secrets/openobserve_root_password")"
-root_basic="$(printf '%s:%s' "${root_email}" "${root_password}" | base64 -w0)"
+root_basic="$(printf '%s:%s' "${smoke_root_email}" "${smoke_root_password}" | base64 -w0)"
 
 cleanup() {
   docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" -f "$dynamic_override_file" \
@@ -53,17 +46,18 @@ cleanup() {
 trap cleanup EXIT
 
 # Static override used in both provisioning and test phases. It only needs the
-# host port for OpenObserve and the non-conflicting Docker network.
+# host port for OpenObserve and a Docker network owned by this smoke project.
 cat >"$static_override_file" <<EOF
 services:
   openobserve:
     ports: !override
       - "127.0.0.1:${openobserve_host_port}:5080"
 networks:
-  otel:
+  otel: !override
+    name: ${project_name}
     ipam:
       config:
-        - subnet: 172.32.0.0/24
+        - subnet: ${subnet_prefix}.0/24
 EOF
 
 wait_for_openobserve() {
@@ -93,7 +87,7 @@ provision_ingestion_token() {
   local token_value
   token_value="$(printf '%s' "$create_response" | jq -r '.data.token // .token // empty')"
   if [ -z "$token_value" ]; then
-    echo "Failed to create OpenObserve ingestion token: ${create_response}" >&2
+    echo "Failed to create OpenObserve ingestion token (response withheld: it may contain credentials)" >&2
     return 1
   fi
 
@@ -134,6 +128,23 @@ provision_ingestion_token() {
   return 1
 }
 
+# Fail closed before starting anything: a smoke stack that joins a network used by
+# another stack resolves alloy/openobserve to either stack's containers, so
+# telemetry and searches silently cross between them.
+assert_isolated_network() {
+  local network
+  network="$(docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" \
+    --project-name "$project_name" --profile openobserve \
+    config --format json | jq -c '.networks.otel')"
+  if ! jq -e --arg name "$project_name" '.name == $name and (.external // false) == false' \
+    <<<"$network" >/dev/null; then
+    echo "Smoke stack must own its Docker network '${project_name}', got: ${network}" >&2
+    return 1
+  fi
+}
+
+assert_isolated_network
+
 # Phase 1: start only OpenObserve so we can provision a service account with a
 # credential known before the Alloy collector starts.
 docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" \
@@ -156,7 +167,7 @@ services:
       OTEL_OPENOBSERVE_METRICS_URL: http://openobserve:5080/api/default/v1/metrics
       OTEL_OPENOBSERVE_LOGS_URL: http://openobserve:5080/api/default/loki/api/v1/push
       OTEL_OPENOBSERVE_AUTHORIZATION: ${openobserve_auth}
-      OTEL_TRUSTED_PROXY_CIDRS: 172.32.0.20/32
+      OTEL_TRUSTED_PROXY_CIDRS: ${subnet_prefix}.20/32
   smoke:
     command: ["node", "/workspace/deploy/otel/scripts/openobserve-smoke.mjs"]
     environment:
@@ -164,15 +175,15 @@ services:
       OTEL_SMOKE_URL: http://alloy:4318/v1/traces
       OTEL_OPENOBSERVE_URL: http://openobserve:5080
       OTEL_OPENOBSERVE_AUTHORIZATION: ${openobserve_auth}
-      OTEL_OPENOBSERVE_ROOT_EMAIL: ${root_email}
-      OTEL_OPENOBSERVE_ROOT_PASSWORD: ${root_password}
+      OTEL_OPENOBSERVE_ROOT_EMAIL: ${smoke_root_email}
+      OTEL_OPENOBSERVE_ROOT_PASSWORD: ${smoke_root_password}
       OTEL_OPENOBSERVE_SERVICE_ACCOUNT_EMAIL: ${svc_email}
       OTEL_OPENOBSERVE_SERVICE_ACCOUNT_PASSWORD: ${svc_password}
       OTEL_OPENOBSERVE_STARTUP_SETTLE_SECONDS: "0"
       OTEL_OPENOBSERVE_FLUSH_WAIT_SECONDS: "30"
     networks:
       otel:
-        ipv4_address: 172.32.0.20
+        ipv4_address: ${subnet_prefix}.20
 secrets:
   otel_ingest_token:
     file: ${temp_secrets}/otel_ingest_token
@@ -182,18 +193,7 @@ secrets:
     file: ${temp_secrets}/grafana_admin_password
   cloudflared_token:
     file: ${temp_secrets}/cloudflared_token
-  openobserve_root_email:
-    file: ${temp_secrets}/openobserve_root_email
-  openobserve_root_password:
-    file: ${temp_secrets}/openobserve_root_password
 EOF
-
-docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" -f "$dynamic_override_file" \
-  --project-name "$project_name" \
-  config >"${temp_dir}/merged-compose.yml" 2>&1
-
-echo "=== alloy environment from merged config ==="
-grep -A 20 '^  alloy:' "${temp_dir}/merged-compose.yml" | head -30
 
 set +e
 docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" -f "$dynamic_override_file" \

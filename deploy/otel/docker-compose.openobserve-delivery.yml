@@ -1,0 +1,16 @@
+# Opt-in: add OpenObserve to Alloy's delivery backends. Existing Tempo, Loki and
+# Prometheus delivery is unchanged. Enable and disable with
+# `make openobserve-enable` / `make openobserve-disable`.
+#
+# The credential file is created by scripts/prepare-openobserve-credentials.sh.
+# Compose fails if it is missing, so delivery is never enabled unauthenticated.
+name: graft-ai-otel
+
+services:
+  alloy:
+    env_file:
+      - ${OPENOBSERVE_SECRETS_DIR:-./secrets}/openobserve-alloy.env
+    environment:
+      OTEL_OPENOBSERVE_TRACES_URL: http://openobserve:5080/api/${OPENOBSERVE_ORG:-default}/v1/traces
+      OTEL_OPENOBSERVE_METRICS_URL: http://openobserve:5080/api/${OPENOBSERVE_ORG:-default}/v1/metrics
+      OTEL_OPENOBSERVE_LOGS_URL: http://openobserve:5080/api/${OPENOBSERVE_ORG:-default}/loki/api/v1/push

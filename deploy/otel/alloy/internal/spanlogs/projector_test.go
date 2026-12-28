@@ -59,6 +59,19 @@ func TestProjector_emits_only_allowlisted_fields_and_fixed_labels(t *testing.T) 
 	}
 }
 
+func TestProjector_projectsGenAIProviderToCanonicalProvider(t *testing.T) {
+	span := redaction.RedactedSpan{Span: redaction.Span{
+		Attributes: map[string]json.RawMessage{
+			"gen_ai.model.provider": raw(`"smoke-provider"`),
+		},
+	}}
+
+	record, _ := NewProjector().ProjectRequestSpan(span)
+	if string(record.Fields["provider"]) != `"smoke-provider"` {
+		t.Fatalf("provider = %s, want %q", record.Fields["provider"], "smoke-provider")
+	}
+}
+
 func TestProjector_never_emits_prompt_or_completion_fields(t *testing.T) {
 	span := redaction.RedactedSpan{Span: redaction.Span{
 		TraceID: "00112233445566778899aabbccddeeff",

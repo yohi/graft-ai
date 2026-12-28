@@ -45,8 +45,11 @@ func (Projector) ProjectRequestSpan(span redaction.RedactedSpan) (JSONLogRecord,
 	addRaw(record.Fields, "trace_id", rawString(span.TraceID))
 	addRaw(record.Fields, "span_id", rawString(span.SpanID))
 	copyAttribute(record.Fields, span.Attributes, "request_id", "request_id")
-	for _, field := range []string{"model", "provider", "status", "status_code", "gateway", "env"} {
+	for _, field := range []string{"model", "status", "status_code", "gateway", "env"} {
 		copyAttribute(record.Fields, span.Attributes, field, field)
+	}
+	if value, ok := firstAttribute(span.Attributes, "provider", "gen_ai.provider.name", "gen_ai.model.provider", "gen_ai.system"); ok {
+		record.Fields["provider"] = cloneRaw(value)
 	}
 	for _, label := range []string{"model", "status_code", "env", "gateway"} {
 		if value, ok := attributeString(span.Attributes, label); ok && value != "" {

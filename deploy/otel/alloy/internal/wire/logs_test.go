@@ -82,3 +82,41 @@ func TestEncodeLoki_fills_only_canonical_labels_when_labels_are_missing(t *testi
 		t.Fatal("service_name fallback label was emitted")
 	}
 }
+
+func TestEncodeOpenObserveLoki_adds_stream_name(t *testing.T) {
+	record := spanlogs.JSONLogRecord{
+		Labels:            map[string]string{"model": "m", "status_code": "200", "env": "e", "gateway": "g"},
+		Serialized:        []byte(`{"hello":"world"}`),
+		TimestampUnixNano: 1234567890000000000,
+	}
+
+	payload, err := EncodeOpenObserveLoki([]spanlogs.JSONLogRecord{record}, "graft-ai-llm-logs")
+	if err != nil {
+		t.Fatalf("EncodeOpenObserveLoki: %v", err)
+	}
+
+	var decoded struct {
+		Streams []struct {
+			Stream map[string]string `json:"stream"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	labels := decoded.Streams[0].Stream
+	wantLabels := map[string]string{
+		"model":         "m",
+		"status_code":   "200",
+		"env":           "e",
+		"gateway":       "g",
+		"o2_stream_name": "graft-ai-llm-logs",
+	}
+	if len(labels) != len(wantLabels) {
+		t.Fatalf("labels = %#v, want %#v", labels, wantLabels)
+	}
+	for key, want := range wantLabels {
+		if got := labels[key]; got != want {
+			t.Fatalf("label %q = %q, want %q", key, got, want)
+		}
+	}
+}

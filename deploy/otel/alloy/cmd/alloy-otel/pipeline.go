@@ -162,13 +162,15 @@ func logDispatcherMetrics(ctx context.Context, snapshot dispatcher.MetricsSnapsh
 		slog.InfoContext(ctx, "dispatcher metrics", "backend", backend, "retries", value)
 	}
 	for backend, value := range snapshot.Failures {
-		slog.InfoContext(ctx, "dispatcher metrics", "backend", backend, "failures", value)
+		classes := snapshot.FailureStatusClasses[backend]
+		slog.InfoContext(ctx, "dispatcher metrics", "backend", backend, "failures", value, "status_classes", classes)
 	}
 	for backend, value := range snapshot.Exhausted {
 		slog.InfoContext(ctx, "dispatcher metrics", "backend", backend, "exhausted", value)
 	}
 	for backend, value := range snapshot.Drops {
-		slog.InfoContext(ctx, "dispatcher metrics", "backend", backend, "drops", value)
+		reasons := snapshot.DropReasons[backend]
+		slog.InfoContext(ctx, "dispatcher metrics", "backend", backend, "drops", value, "reasons", reasons)
 	}
 }
 
@@ -202,23 +204,62 @@ func dispatchTrace(ctx context.Context, brancher fanout.FanOut, backendDispatche
 			slog.WarnContext(ctx, "dropped Tempo submission", "trace_id", trace.TraceID, "reason", result.Reason)
 		}
 	}
-	if !backendDispatcher.HasBackend(dispatcher.Loki) {
+	if backendDispatcher.HasBackend(dispatcher.Loki) {
+		lokiPayload, err := wire.EncodeLoki(result.Loki)
+		if err != nil {
+			slog.ErrorContext(ctx, "failed to encode Loki payload", "trace_id", trace.TraceID, "error", err)
+		} else if len(lokiPayload) > 0 {
+			if result := backendDispatcher.Handoff(dispatcher.Output{
+				Backend:     dispatcher.Loki,
+				TraceID:     trace.TraceID,
+				Payload:     lokiPayload,
+				ContentType: "application/json",
+				Priority:    1,
+				Units:       len(result.Loki),
+				ReceivedAt:  trace.ReceivedAt,
+			}); result.Dropped {
+				slog.WarnContext(ctx, "dropped Loki submission", "trace_id", trace.TraceID, "reason", result.Reason)
+			}
+		}
+	}
+	if !backendDispatcher.HasBackend(dispatcher.OpenObserveTraces) && !backendDispatcher.HasBackend(dispatcher.OpenObserveLogs) {
 		return
 	}
-	lokiPayload, err := wire.EncodeLoki(result.Loki)
-	if err != nil {
-		slog.ErrorContext(ctx, "failed to encode Loki payload", "trace_id", trace.TraceID, "error", err)
-	} else if len(lokiPayload) > 0 {
-		if result := backendDispatcher.Handoff(dispatcher.Output{
-			Backend:     dispatcher.Loki,
-			TraceID:     trace.TraceID,
-			Payload:     lokiPayload,
-			ContentType: "application/json",
-			Priority:    1,
-			Units:       len(result.Loki),
-			ReceivedAt:  trace.ReceivedAt,
-		}); result.Dropped {
-			slog.WarnContext(ctx, "dropped Loki submission", "trace_id", trace.TraceID, "reason", result.Reason)
+	if backendDispatcher.HasBackend(dispatcher.OpenObserveTraces) {
+		openobserveTracePayload, err := wire.EncodeTempo(result.Tempo)
+		if err != nil {
+			slog.ErrorContext(ctx, "failed to encode OpenObserve trace", "trace_id", trace.TraceID, "error", err)
+		} else if len(openobserveTracePayload) > 0 {
+			slog.InfoContext(ctx, "handing off OpenObserve trace", "trace_id", trace.TraceID, "payload_bytes", len(openobserveTracePayload))
+			if result := backendDispatcher.Handoff(dispatcher.Output{
+				Backend:     dispatcher.OpenObserveTraces,
+				TraceID:     trace.TraceID,
+				Payload:     openobserveTracePayload,
+				ContentType: "application/x-protobuf",
+				Priority:    2,
+				Units:       len(result.Tempo),
+				ReceivedAt:  trace.ReceivedAt,
+			}); result.Dropped {
+				slog.WarnContext(ctx, "dropped OpenObserve trace submission", "trace_id", trace.TraceID, "reason", result.Reason)
+			}
+		}
+	}
+	if backendDispatcher.HasBackend(dispatcher.OpenObserveLogs) {
+		openobserveLogPayload, err := wire.EncodeOpenObserveLoki(result.Loki, "graft_ai_llm_logs")
+		if err != nil {
+			slog.ErrorContext(ctx, "failed to encode OpenObserve log payload", "trace_id", trace.TraceID, "error", err)
+		} else if len(openobserveLogPayload) > 0 {
+			if result := backendDispatcher.Handoff(dispatcher.Output{
+				Backend:     dispatcher.OpenObserveLogs,
+				TraceID:     trace.TraceID,
+				Payload:     openobserveLogPayload,
+				ContentType: "application/json",
+				Priority:    1,
+				Units:       len(result.Loki),
+				ReceivedAt:  trace.ReceivedAt,
+			}); result.Dropped {
+				slog.WarnContext(ctx, "dropped OpenObserve log submission", "trace_id", trace.TraceID, "reason", result.Reason)
+			}
 		}
 	}
 }
@@ -244,5 +285,19 @@ func flushAccumulator(ctx context.Context, accumulator *metrics.Accumulator, sta
 		ReceivedAt:  time.Now(),
 	}); result.Dropped {
 		slog.WarnContext(ctx, "dropped accumulated OTel metrics submission", "reason", result.Reason)
+	}
+	if !backendDispatcher.HasBackend(dispatcher.OpenObserveMetrics) {
+		return
+	}
+	if result := backendDispatcher.Handoff(dispatcher.Output{
+		Backend:     dispatcher.OpenObserveMetrics,
+		TraceID:     "metrics",
+		Payload:     payload,
+		ContentType: "application/x-protobuf",
+		Priority:    2,
+		Units:       1,
+		ReceivedAt:  time.Now(),
+	}); result.Dropped {
+		slog.WarnContext(ctx, "dropped OpenObserve metrics submission", "reason", result.Reason)
 	}
 }

@@ -24,9 +24,13 @@ type config struct {
 	lokiPayloadEnabled       bool
 	lokiPayloadDisableReason string
 	prometheusURL            string
+	openobserveTracesURL     string
+	openobserveMetricsURL    string
+	openobserveLogsURL       string
 	tempoAuth                string
 	lokiAuth                 string
 	prometheusAuth           string
+	openobserveAuth          string
 }
 
 func loadConfig() (config, error) {
@@ -61,6 +65,18 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	openobserveTracesURL, err := optionalEndpointEnv("OTEL_OPENOBSERVE_TRACES_URL")
+	if err != nil {
+		return config{}, err
+	}
+	openobserveMetricsURL, err := optionalEndpointEnv("OTEL_OPENOBSERVE_METRICS_URL")
+	if err != nil {
+		return config{}, err
+	}
+	openobserveLogsURL, err := optionalEndpointEnv("OTEL_OPENOBSERVE_LOGS_URL")
+	if err != nil {
+		return config{}, err
+	}
 	lokiPayloadEnabled, lokiPayloadDisableReason := cloudLogsPayloadDecision(lokiURL)
 	return config{
 		address:                  envOrDefault("OTEL_HTTP_ADDR", defaultAddress),
@@ -73,9 +89,13 @@ func loadConfig() (config, error) {
 		lokiPayloadEnabled:       lokiPayloadEnabled,
 		lokiPayloadDisableReason: lokiPayloadDisableReason,
 		prometheusURL:            prometheusURL,
+		openobserveTracesURL:     openobserveTracesURL,
+		openobserveMetricsURL:    openobserveMetricsURL,
+		openobserveLogsURL:       openobserveLogsURL,
 		tempoAuth:                strings.TrimSpace(os.Getenv("OTEL_TEMPO_AUTHORIZATION")),
 		lokiAuth:                 strings.TrimSpace(os.Getenv("OTEL_LOKI_AUTHORIZATION")),
 		prometheusAuth:           strings.TrimSpace(os.Getenv("OTEL_PROMETHEUS_AUTHORIZATION")),
+		openobserveAuth:          strings.TrimSpace(os.Getenv("OTEL_OPENOBSERVE_AUTHORIZATION")),
 	}, nil
 }
 
@@ -101,6 +121,18 @@ func endpointEnv(name, fallback string) (string, error) {
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
 		return "", fmt.Errorf("%s must be an HTTP(S) URL without embedded credentials", name)
+	}
+	return value, nil
+}
+
+func optionalEndpointEnv(name string) (string, error) {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
+		return "", fmt.Errorf("%s must be an HTTP(S) URL without embedded credentials or empty", name)
 	}
 	return value, nil
 }

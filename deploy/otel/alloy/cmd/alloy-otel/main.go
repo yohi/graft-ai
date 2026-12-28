@@ -102,6 +102,18 @@ func run() error {
 	} else {
 		slog.Warn("disabled Grafana Cloud Loki payload export", "reason", cfg.lokiPayloadDisableReason)
 	}
+	if cfg.openobserveTracesURL != "" {
+		backends[dispatcher.OpenObserveTraces] = dispatcher.BackendConfig{URL: cfg.openobserveTracesURL, Headers: authHeader(cfg.openobserveAuth), MaxItems: 2_000, MaxBytes: 64 * 1024 * 1024, Retry: dispatcher.DefaultRetryPolicy()}
+	}
+	if cfg.openobserveMetricsURL != "" {
+		backends[dispatcher.OpenObserveMetrics] = dispatcher.BackendConfig{URL: cfg.openobserveMetricsURL, Headers: authHeader(cfg.openobserveAuth), MaxItems: 100, MaxBytes: 16 * 1024 * 1024, Retry: dispatcher.DefaultRetryPolicy()}
+	}
+	if cfg.openobserveLogsURL != "" {
+		backends[dispatcher.OpenObserveLogs] = dispatcher.BackendConfig{URL: cfg.openobserveLogsURL, Headers: authHeader(cfg.openobserveAuth), MaxItems: 500, MaxBytes: 64 * 1024 * 1024, Retry: dispatcher.DefaultRetryPolicy()}
+	}
+	if cfg.openobserveTracesURL == "" && cfg.openobserveMetricsURL == "" && cfg.openobserveLogsURL == "" {
+		slog.Info("OpenObserve backend is disabled; set OTEL_OPENOBSERVE_TRACES_URL/METRICS_URL/LOGS_URL to enable")
+	}
 	backendDispatcher, err := dispatcher.NewDispatcher(dispatcher.DispatcherConfig{
 		Client:   &http.Client{Timeout: 10 * time.Second},
 		Backends: backends,

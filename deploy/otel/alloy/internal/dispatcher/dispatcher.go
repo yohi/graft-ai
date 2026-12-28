@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"sync"
@@ -200,10 +201,12 @@ func (d *Dispatcher) send(ctx context.Context, backend Backend, config BackendCo
 		return fmt.Errorf("send %s output: %w", backend, err)
 	}
 	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, maxDrainBytes)); err != nil {
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxDrainBytes))
+	if err != nil {
 		return fmt.Errorf("read %s response: %w", backend, err)
 	}
 	if response.StatusCode >= http.StatusBadRequest {
+		slog.ErrorContext(ctx, "backend request failed", "backend", backend, "url", config.URL, "status", response.StatusCode, "body", string(responseBody))
 		return &HTTPError{Status: response.StatusCode}
 	}
 	return nil

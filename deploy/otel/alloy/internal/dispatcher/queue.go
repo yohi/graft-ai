@@ -10,9 +10,12 @@ import (
 type Backend string
 
 const (
-	Tempo      Backend = "tempo"
-	Loki       Backend = "loki"
-	Prometheus Backend = "prometheus"
+	Tempo              Backend = "tempo"
+	Loki               Backend = "loki"
+	Prometheus         Backend = "prometheus"
+	OpenObserveTraces  Backend = "openobserve-traces"
+	OpenObserveMetrics Backend = "openobserve-metrics"
+	OpenObserveLogs    Backend = "openobserve-logs"
 )
 
 type Output struct {

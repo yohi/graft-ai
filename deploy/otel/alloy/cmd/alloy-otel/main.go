@@ -111,7 +111,9 @@ func run() error {
 	if cfg.openobserveLogsURL != "" {
 		backends[dispatcher.OpenObserveLogs] = dispatcher.BackendConfig{URL: cfg.openobserveLogsURL, Headers: authHeader(cfg.openobserveAuth), MaxItems: 500, MaxBytes: 64 * 1024 * 1024, Retry: dispatcher.DefaultRetryPolicy()}
 	}
-	if cfg.openobserveTracesURL == "" && cfg.openobserveMetricsURL == "" && cfg.openobserveLogsURL == "" {
+	if cfg.openobserveDisableReason != "" {
+		slog.Warn("disabled OpenObserve backend", "reason", cfg.openobserveDisableReason)
+	} else if cfg.openobserveTracesURL == "" && cfg.openobserveMetricsURL == "" && cfg.openobserveLogsURL == "" {
 		slog.Info("OpenObserve backend is disabled; set OTEL_OPENOBSERVE_TRACES_URL/METRICS_URL/LOGS_URL to enable")
 	}
 	backendDispatcher, err := dispatcher.NewDispatcher(dispatcher.DispatcherConfig{

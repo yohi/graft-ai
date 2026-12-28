@@ -11,6 +11,10 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	collectormetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	collectortracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 type DispatcherConfig struct {
@@ -201,16 +205,76 @@ func (d *Dispatcher) send(ctx context.Context, backend Backend, config BackendCo
 		return fmt.Errorf("send %s output: %w", backend, err)
 	}
 	defer response.Body.Close()
-	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, maxDrainBytes)); err != nil {
-		return fmt.Errorf("read %s response: %w", backend, err)
-	}
 	if response.StatusCode >= http.StatusBadRequest {
+		if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, maxDrainBytes)); err != nil {
+			return fmt.Errorf("read %s response: %w", backend, err)
+		}
 		// Never log the response body or URL: backends can echo ingested
 		// telemetry back, and endpoint URLs may carry credentials.
 		slog.ErrorContext(ctx, "backend request failed", "backend", backend, "status", response.StatusCode)
 		return &HTTPError{Status: response.StatusCode}
 	}
+	if isOpenObserveOTLPBackend(backend) && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+		body, err := io.ReadAll(io.LimitReader(response.Body, maxDrainBytes+1))
+		if err != nil {
+			slog.WarnContext(ctx, "OpenObserve OTLP response not inspected", "backend", backend, "reason", "response_read_failed", "rejected", 0)
+			return nil
+		}
+		if len(body) > maxDrainBytes {
+			slog.WarnContext(ctx, "OpenObserve OTLP response not inspected", "backend", backend, "reason", "response_too_large", "rejected", 0)
+			return nil
+		}
+		rejected, warning, err := parseOpenObserveOTLPResponse(backend, body)
+		if err != nil {
+			slog.WarnContext(ctx, "OpenObserve OTLP response not inspected", "backend", backend, "reason", "response_unparseable", "rejected", 0)
+			return nil
+		}
+		if rejected > 0 {
+			slog.WarnContext(ctx, "OpenObserve OTLP response partially accepted", "backend", backend, "reason", "partial_rejection", "rejected", rejected)
+		} else if warning {
+			slog.WarnContext(ctx, "OpenObserve OTLP response included a warning", "backend", backend, "reason", "server_warning", "rejected", 0)
+		}
+		return nil
+	}
+	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, maxDrainBytes)); err != nil {
+		return fmt.Errorf("read %s response: %w", backend, err)
+	}
 	return nil
+}
+
+func isOpenObserveOTLPBackend(backend Backend) bool {
+	return backend == OpenObserveTraces || backend == OpenObserveMetrics
+}
+
+func parseOpenObserveOTLPResponse(backend Backend, body []byte) (int64, bool, error) {
+	switch backend {
+	case OpenObserveTraces:
+		var response collectortracepb.ExportTraceServiceResponse
+		if err := proto.Unmarshal(body, &response); err != nil {
+			return 0, false, err
+		}
+		if response.PartialSuccess == nil {
+			return 0, false, nil
+		}
+		if response.PartialSuccess.RejectedSpans < 0 {
+			return 0, false, errors.New("negative rejected span count")
+		}
+		return response.PartialSuccess.RejectedSpans, response.PartialSuccess.ErrorMessage != "", nil
+	case OpenObserveMetrics:
+		var response collectormetricspb.ExportMetricsServiceResponse
+		if err := proto.Unmarshal(body, &response); err != nil {
+			return 0, false, err
+		}
+		if response.PartialSuccess == nil {
+			return 0, false, nil
+		}
+		if response.PartialSuccess.RejectedDataPoints < 0 {
+			return 0, false, errors.New("negative rejected data point count")
+		}
+		return response.PartialSuccess.RejectedDataPoints, response.PartialSuccess.ErrorMessage != "", nil
+	default:
+		return 0, false, fmt.Errorf("unsupported OpenObserve OTLP backend")
+	}
 }
 
 func (d *Dispatcher) recordRetry(backend Backend) {

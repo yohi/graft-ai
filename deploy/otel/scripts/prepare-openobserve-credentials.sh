@@ -21,6 +21,8 @@ OPENOBSERVE_URL="${OPENOBSERVE_URL:-http://127.0.0.1:${OPENOBSERVE_HTTP_PORT:-50
 ORG="${OPENOBSERVE_ORG:-default}"
 TOKEN_NAME="${OPENOBSERVE_TOKEN_NAME:-graft-ai-alloy}"
 WAIT_SECONDS="${OPENOBSERVE_WAIT_SECONDS:-60}"
+ROOT_EMAIL=""
+ROOT_PASSWORD=""
 
 umask 077
 
@@ -31,24 +33,75 @@ die() {
 
 ensure_root_credentials() {
   if [ -s "${ROOT_ENV_FILE}" ]; then
+    read_root_credentials || die "OpenObserve root credential file is malformed; nothing was changed."
     printf '%s\n' "Root credentials already exist: ${ROOT_ENV_FILE}"
     return 0
   fi
   mkdir -p "${SECRETS_DIR}" # umask 077: a new directory is private
-  local password
-  password="$(openssl rand -hex 16)Aa1!"
+  ROOT_EMAIL="${OPENOBSERVE_ROOT_EMAIL:-root@graft-ai.local}"
+  ROOT_PASSWORD="$(openssl rand -hex 16)Aa1!"
   printf 'ZO_ROOT_USER_EMAIL=%s\nZO_ROOT_USER_PASSWORD=%s\n' \
-    "${OPENOBSERVE_ROOT_EMAIL:-root@graft-ai.local}" "${password}" >"${ROOT_ENV_FILE}"
+    "${ROOT_EMAIL}" "${ROOT_PASSWORD}" >"${ROOT_ENV_FILE}"
   printf '%s\n' "Generated root credentials: ${ROOT_ENV_FILE}"
 }
 
-# Value of KEY=value in an env file, without surrounding quotes.
-env_value() {
-  sed -n "s/^$2=//p" "$1" | head -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+read_root_credentials() {
+  [ -f "${ROOT_ENV_FILE}" ] && [ -s "${ROOT_ENV_FILE}" ] || return 1
+  local line
+  local email_count=0 password_count=0
+  while IFS= read -r line || [ -n "${line}" ]; do
+    case "${line}" in
+      ZO_ROOT_USER_EMAIL=*)
+        email_count=$((email_count + 1))
+        ROOT_EMAIL="${line#*=}"
+        ;;
+      ZO_ROOT_USER_PASSWORD=*)
+        password_count=$((password_count + 1))
+        ROOT_PASSWORD="${line#*=}"
+        ;;
+      *) return 1 ;;
+    esac
+  done <"${ROOT_ENV_FILE}"
+  [ "${email_count}" -eq 1 ] && [ "${password_count}" -eq 1 ] || return 1
+  [ -n "${ROOT_EMAIL}" ] && [ -n "${ROOT_PASSWORD}" ] || return 1
+  [[ "${ROOT_EMAIL}" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] || return 1
+  [[ "${ROOT_PASSWORD}" != *$'\r'* ]] || return 1
+  chmod 600 "${ROOT_ENV_FILE}"
 }
 
 base64_line() {
   printf '%s' "$1" | base64 | tr -d '\n'
+}
+
+validate_token_name() {
+  [[ "${TOKEN_NAME}" =~ ^[[:alnum:]_-]{1,256}$ ]]
+}
+
+validate_openobserve_url() {
+  [[ "${OPENOBSERVE_URL}" =~ ^http://(127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?$ ]] ||
+    die "OPENOBSERVE_URL must be an HTTP loopback URL without credentials or a path."
+}
+
+read_existing_ingestion_credential() {
+  [ -f "${ALLOY_ENV_FILE}" ] && [ -s "${ALLOY_ENV_FILE}" ] || return 1
+  chmod 600 "${ALLOY_ENV_FILE}"
+  local line value decoded username token encoded
+  IFS= read -r line <"${ALLOY_ENV_FILE}" || return 1
+  [ "$(wc -l <"${ALLOY_ENV_FILE}")" -eq 1 ] || return 1
+  [[ "${line}" == OTEL_OPENOBSERVE_AUTHORIZATION=Basic\ * ]] || return 1
+  value="${line#OTEL_OPENOBSERVE_AUTHORIZATION=}"
+  encoded="${value#Basic }"
+  decoded="$(printf '%s' "${encoded}" | base64 -d 2>/dev/null)" || return 1
+  [ "$(base64_line "${decoded}")" = "${encoded}" ] || return 1
+  [[ "${decoded}" == *:* ]] || return 1
+  username="${decoded%%:*}"
+  token="${decoded#*:}"
+  [[ "${username}" =~ ^[[:alnum:]_-]{1,256}$ ]] || return 1
+  [[ "${token}" == o2oi_* && "${token}" != "o2oi_" ]] || return 1
+  if [ -n "${OPENOBSERVE_TOKEN_NAME:-}" ] && [ "${username}" != "${TOKEN_NAME}" ]; then
+    return 1
+  fi
+  AUTH_VALUE="${value}"
 }
 
 # HTTP status of an empty OTLP export with the given Authorization value.
@@ -63,7 +116,7 @@ ingest_status() {
 # Root-authenticated API call; the response body is returned, never printed.
 root_api() {
   local root_basic
-  root_basic="$(base64_line "$(env_value "${ROOT_ENV_FILE}" ZO_ROOT_USER_EMAIL):$(env_value "${ROOT_ENV_FILE}" ZO_ROOT_USER_PASSWORD)")"
+  root_basic="$(base64_line "${ROOT_EMAIL}:${ROOT_PASSWORD}")"
   curl -fsS --max-time 10 \
     -H @<(printf 'Authorization: Basic %s\n' "${root_basic}") \
     -H 'Content-Type: application/json' \
@@ -80,18 +133,8 @@ wait_for_openobserve() {
 
 # True when the Alloy env file already holds a working ingestion token.
 current_credential_works() {
-  [ -s "${ALLOY_ENV_FILE}" ] || return 1
-  local auth user
-  auth="$(env_value "${ALLOY_ENV_FILE}" OTEL_OPENOBSERVE_AUTHORIZATION)"
-  user="$(printf '%s' "${auth#Basic }" | base64 -d 2>/dev/null | cut -d: -f1)" || return 1
-  # A requested name must match. Otherwise any working token is kept, but never a
-  # user or service account login (those are e-mail addresses and can read data).
-  if [ -n "${OPENOBSERVE_TOKEN_NAME:-}" ]; then
-    [ "${user}" = "${TOKEN_NAME}" ] || return 1
-  else
-    [[ "${user}" != *@* ]] || return 1
-  fi
-  case "$(ingest_status "${auth}")" in
+  read_existing_ingestion_credential || return 1
+  case "$(ingest_status "${AUTH_VALUE}")" in
     200) return 0 ;;
     401 | 403) return 1 ;;
     *) die "Could not verify the existing credential; nothing was changed." ;;
@@ -99,6 +142,8 @@ current_credential_works() {
 }
 
 ensure_ingestion_token() {
+  validate_openobserve_url
+  validate_token_name || die "OPENOBSERVE_TOKEN_NAME must contain only letters, digits, hyphens, or underscores."
   wait_for_openobserve
   if current_credential_works; then
     printf '%s\n' "Ingestion credential is valid; nothing to do: ${ALLOY_ENV_FILE}"
@@ -120,6 +165,8 @@ ensure_ingestion_token() {
   token="$(jq -r '.token // empty' <<<"${entry}")"
   [ -n "${token}" ] || die "The token API response had no token value."
 
+  [[ "${token}" == o2oi_* && "${token}" != "o2oi_" ]] ||
+    die "The token API returned an invalid ingestion token."
   local auth
   auth="Basic $(base64_line "${TOKEN_NAME}:${token}")"
   local attempt

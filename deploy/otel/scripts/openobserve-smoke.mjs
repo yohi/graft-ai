@@ -28,7 +28,7 @@ function basicAuthHeader(email, password) {
 }
 
 async function fetchWithRetry(url, init, description, validate, attempts = 20, delayMs = 500) {
-  let lastError;
+  let lastFailure = "request_failed";
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
       const response = await fetch(url, {
@@ -37,9 +37,7 @@ async function fetchWithRetry(url, init, description, validate, attempts = 20, d
       });
       const text = await response.text();
       if (!response.ok) {
-        lastError = new Error(
-          `${description} returned HTTP ${response.status}: ${text.slice(0, 200)}`,
-        );
+        lastFailure = `http_${response.status}`;
       } else {
         let responseBody;
         try {
@@ -51,21 +49,20 @@ async function fetchWithRetry(url, init, description, validate, attempts = 20, d
           if (validate(responseBody)) {
             return responseBody;
           }
-          lastError = new Error(
-            `${description} response did not match expected data: ${JSON.stringify(responseBody).slice(0, 200)}`,
-          );
+          lastFailure = "unexpected_response";
         } else {
           return responseBody;
         }
       }
-    } catch (error) {
-      lastError = error;
+    } catch {
+      // Fetch errors can include the full URL, which may carry credentials.
+      lastFailure = "request_failed";
     }
     if (attempt < attempts - 1) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
-  throw new Error(`${description} did not become ready: ${lastError}`);
+  throw new Error(`${description} did not become ready (${lastFailure})`);
 }
 
 async function waitForOpenObserveReady() {

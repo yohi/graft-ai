@@ -10,6 +10,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	collectormetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	collectortracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestDispatcher_handoff_sends_each_backend_independently(t *testing.T) {
@@ -187,5 +191,105 @@ func TestDispatcher_failure_log_omits_response_body_and_url(t *testing.T) {
 		if !strings.Contains(output, required) {
 			t.Fatalf("failure log is missing %q: %s", required, output)
 		}
+	}
+}
+
+func TestDispatcher_openobserveOTLPResponsesAreObservedWithoutRetry(t *testing.T) {
+	partialTrace, err := proto.Marshal(&collectortracepb.ExportTraceServiceResponse{
+		PartialSuccess: &collectortracepb.ExportTracePartialSuccess{
+			RejectedSpans: 2,
+			ErrorMessage:  "raw-error-secret",
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal trace response: %v", err)
+	}
+	partialMetrics, err := proto.Marshal(&collectormetricspb.ExportMetricsServiceResponse{
+		PartialSuccess: &collectormetricspb.ExportMetricsPartialSuccess{
+			RejectedDataPoints: 3,
+			ErrorMessage:       "raw-error-secret",
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal metrics response: %v", err)
+	}
+	warningTrace, err := proto.Marshal(&collectortracepb.ExportTraceServiceResponse{
+		PartialSuccess: &collectortracepb.ExportTracePartialSuccess{ErrorMessage: "raw-warning-secret"},
+	})
+	if err != nil {
+		t.Fatalf("marshal trace warning: %v", err)
+	}
+	negativeTrace, err := proto.Marshal(&collectortracepb.ExportTraceServiceResponse{
+		PartialSuccess: &collectortracepb.ExportTracePartialSuccess{RejectedSpans: -1},
+	})
+	if err != nil {
+		t.Fatalf("marshal negative trace response: %v", err)
+	}
+
+	for _, test := range []struct {
+		name       string
+		backend    Backend
+		body       []byte
+		wantReason string
+		wantCount  string
+	}{
+		{name: "trace partial rejection", backend: OpenObserveTraces, body: partialTrace, wantReason: "partial_rejection", wantCount: "rejected=2"},
+		{name: "metrics partial rejection", backend: OpenObserveMetrics, body: partialMetrics, wantReason: "partial_rejection", wantCount: "rejected=3"},
+		{name: "trace warning", backend: OpenObserveTraces, body: warningTrace, wantReason: "server_warning", wantCount: "rejected=0"},
+		{name: "unparseable trace response", backend: OpenObserveTraces, body: []byte("raw-error-secret"), wantReason: "response_unparseable", wantCount: "rejected=0"},
+		{name: "negative rejected count", backend: OpenObserveTraces, body: negativeTrace, wantReason: "response_unparseable", wantCount: "rejected=0"},
+		{name: "oversized response", backend: OpenObserveMetrics, body: bytes.Repeat([]byte{0}, maxDrainBytes+1), wantReason: "response_too_large", wantCount: "rejected=0"},
+		{name: "complete success", backend: OpenObserveTraces, body: []byte{}, wantReason: "", wantCount: ""},
+		{name: "Loki push keeps its separate contract", backend: OpenObserveLogs, body: []byte("opaque Loki response"), wantReason: "", wantCount: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				requests++
+				writer.WriteHeader(http.StatusOK)
+				_, _ = writer.Write(test.body)
+			}))
+			defer server.Close()
+
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			defer slog.SetDefault(previous)
+
+			dispatcher, err := NewDispatcher(DispatcherConfig{
+				Client: &http.Client{Timeout: time.Second},
+				Backends: map[Backend]BackendConfig{
+					test.backend: {URL: server.URL + "/?credential=secret", MaxItems: 1, MaxBytes: 1024},
+				},
+			})
+			if err != nil {
+				t.Fatalf("new dispatcher: %v", err)
+			}
+			config := dispatcher.queues[test.backend].config
+			if err := dispatcher.sendWithRetry(context.Background(), test.backend, config, Output{}); err != nil {
+				t.Fatalf("sendWithRetry: %v", err)
+			}
+			if requests != 1 {
+				t.Fatalf("requests = %d, want one attempt", requests)
+			}
+
+			output := logs.String()
+			for _, forbidden := range []string{"raw-error-secret", "raw-warning-secret", "credential=secret"} {
+				if strings.Contains(output, forbidden) {
+					t.Fatalf("log leaked %q: %s", forbidden, output)
+				}
+			}
+			if test.wantReason == "" {
+				if output != "" {
+					t.Fatalf("complete success logged partial response: %s", output)
+				}
+				return
+			}
+			for _, required := range []string{"backend=" + string(test.backend), "reason=" + test.wantReason, test.wantCount} {
+				if !strings.Contains(output, required) {
+					t.Fatalf("log is missing %q: %s", required, output)
+				}
+			}
+		})
 	}
 }

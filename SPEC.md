@@ -407,6 +407,45 @@ not drift between implementations.
   `retention_invalid`, or `retention_exceeds_14d`. Never assume a Cloud default
   of 7 or 30 days; record the tenant's effective values at acceptance.
 
+**Optional local OpenObserve backend:**
+
+- OpenObserve delivery is opt-in and disabled when all
+  `OTEL_OPENOBSERVE_{TRACES,METRICS,LOGS}_URL` values are unset. Missing or
+  malformed optional OpenObserve authorization/endpoints disable only this
+  backend; Tempo, Loki and Prometheus continue with their existing settings.
+- The backend receives only the already-redacted, allowlisted pipeline output.
+  Trace sampling is shared with existing trace/log destinations; sampled-out
+  traces and logs are not sent. Metrics keep their existing sampling-independent
+  aggregation contract. OpenObserve cannot widen attributes or payloads.
+- Traces and metrics use OTLP/HTTP protobuf. Logs use the existing Loki push
+  payload and `graft_ai_llm_logs` stream with the existing four labels:
+  `model`, `status_code`, `env`, and `gateway`. Loki push is not an OTLP
+  partial-success response and is handled by its existing HTTP contract.
+- OpenObserve has independent bounded in-memory queues: traces 64 MiB/2,000
+  items, metrics 16 MiB/100 batches, and logs 64 MiB/500 records. It uses the
+  existing three-attempt network/408/429/5xx retry policy. Queues do not survive
+  Alloy restart; outage delivery is not durable.
+- A successful OTLP HTTP response may still contain `partial_success`. Inspect
+  only a response body bounded to 64 KiB. For traces, observe the numeric
+  `rejected_spans`; for metrics, observe `rejected_data_points`. A positive
+  count is a partial acceptance, not a transport failure, and MUST NOT trigger
+  replay of the full request. A non-empty `error_message` with zero rejected
+  items is a warning. Logs may contain only backend, a fixed reason, and a
+  non-negative count; never response text, error message, URL, or credential.
+  An unparseable/oversized successful response is observed with a fixed reason
+  and is not retried, avoiding duplicate delivery when acceptance is unknown.
+- Alloy uses an organization ingestion token (`o2oi_` token value with a
+  non-email token name in Basic auth), not a root login or user/service-account
+  credential. Root credentials are limited to local setup and smoke searches.
+  Setup and smoke HTTP requests are loopback-only. OpenObserve is bound to
+  loopback and MUST NOT be exposed through Cloudflare Tunnel or another public
+  route; no production deployment is authorized by this local integration.
+- Compose currently sets `ZO_COMPACT_DATA_RETENTION_DAYS=30`. Actual payload
+  retention has not been verified, and no Owner approval record for a 30-day
+  payload-retention exception is present in the reviewed repository evidence.
+  Treat 30 days as an unverified configuration value, not an approved retention
+  guarantee. Do not silently change it or delete existing data/volumes.
+
 **OTel Worker durability and identity:**
 
 - Queue semantics are at-least-once: every ingress and export record has a

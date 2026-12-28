@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,7 +64,7 @@ func TestLoadConfig_reads_openobserve_optional_backends(t *testing.T) {
 	t.Setenv("OTEL_OPENOBSERVE_TRACES_URL", "http://openobserve:5080/api/default/v1/traces")
 	t.Setenv("OTEL_OPENOBSERVE_METRICS_URL", "http://openobserve:5080/api/default/v1/metrics")
 	t.Setenv("OTEL_OPENOBSERVE_LOGS_URL", "http://openobserve:5080/api/default/loki/api/v1/push")
-	t.Setenv("OTEL_OPENOBSERVE_AUTHORIZATION", "Basic dGVzdDpwYXNz")
+	t.Setenv("OTEL_OPENOBSERVE_AUTHORIZATION", testOpenObserveAuthorization("graft-ai-alloy", "o2oi_test-token"))
 
 	cfg, err := loadConfig()
 	if err != nil {
@@ -78,19 +79,76 @@ func TestLoadConfig_reads_openobserve_optional_backends(t *testing.T) {
 	if cfg.openobserveLogsURL != "http://openobserve:5080/api/default/loki/api/v1/push" {
 		t.Fatalf("openobserve logs URL = %q", cfg.openobserveLogsURL)
 	}
-	if cfg.openobserveAuth != "Basic dGVzdDpwYXNz" {
-		t.Fatalf("openobserve auth = %q", cfg.openobserveAuth)
+	if cfg.openobserveAuth != testOpenObserveAuthorization("graft-ai-alloy", "o2oi_test-token") {
+		t.Fatal("valid OpenObserve ingestion authorization was not retained")
 	}
 }
 
-func TestLoadConfig_rejects_openobserve_url_with_embedded_credentials(t *testing.T) {
-	t.Setenv("OTEL_INGEST_TOKEN", "ingest-token")
-	t.Setenv("OTEL_TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
-	t.Setenv("OTEL_RATE_LIMIT_HMAC_KEY", "hmac-key")
-	t.Setenv("OTEL_OPENOBSERVE_TRACES_URL", "http://user:password@openobserve:5080/api/default/v1/traces")
+func TestLoadConfig_disablesOnlyOpenObserveForMissingOrInvalidAuth(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		auth          string
+		disableReason string
+	}{
+		{name: "missing", disableReason: "auth_missing"},
+		{name: "root login", auth: testOpenObserveAuthorization("root@graft-ai.local", "root-password"), disableReason: "auth_invalid"},
+		{name: "service account", auth: testOpenObserveAuthorization("alloy@graft-ai.local", "service-token"), disableReason: "auth_invalid"},
+		{name: "wrong scheme", auth: "Bearer o2oi_test-token", disableReason: "auth_invalid"},
+		{name: "not ingestion token", auth: testOpenObserveAuthorization("graft-ai-alloy", "ordinary-password"), disableReason: "auth_invalid"},
+		{name: "malformed basic", auth: "Basic not-base64", disableReason: "auth_invalid"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("OTEL_INGEST_TOKEN", "ingest-token")
+			t.Setenv("OTEL_TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
+			t.Setenv("OTEL_RATE_LIMIT_HMAC_KEY", "hmac-key")
+			t.Setenv("OTEL_OPENOBSERVE_TRACES_URL", "http://openobserve:5080/api/default/v1/traces")
+			t.Setenv("OTEL_OPENOBSERVE_METRICS_URL", "")
+			t.Setenv("OTEL_OPENOBSERVE_LOGS_URL", "")
+			t.Setenv("OTEL_OPENOBSERVE_AUTHORIZATION", test.auth)
 
-	if _, err := loadConfig(); err == nil {
-		t.Fatal("loadConfig accepted OpenObserve backend URL with embedded credentials")
+			cfg, err := loadConfig()
+			if err != nil {
+				t.Fatalf("loadConfig: %v", err)
+			}
+			if cfg.openobserveTracesURL != "" || cfg.openobserveMetricsURL != "" || cfg.openobserveLogsURL != "" {
+				t.Fatal("OpenObserve remained enabled without a valid ingestion token")
+			}
+			if cfg.openobserveDisableReason != test.disableReason || cfg.openobserveAuth != "" {
+				t.Fatal("disabled OpenObserve config retained authorization or an unexpected reason")
+			}
+			if cfg.tempoURL == "" || cfg.lokiURL == "" || cfg.prometheusURL == "" {
+				t.Fatal("disabling OpenObserve also disabled an existing backend")
+			}
+		})
+	}
+}
+
+func testOpenObserveAuthorization(username, password string) string {
+	value := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
+	return "Basic " + value
+}
+
+func TestLoadConfig_disablesOnlyOpenObserveForMalformedEndpoint(t *testing.T) {
+	for _, endpoint := range []string{
+		"http://user:password@openobserve:5080/api/default/v1/traces",
+		"https://remote.example/api/default/v1/traces",
+		"http://remote.example/api/default/v1/traces",
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			t.Setenv("OTEL_INGEST_TOKEN", "ingest-token")
+			t.Setenv("OTEL_TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
+			t.Setenv("OTEL_RATE_LIMIT_HMAC_KEY", "hmac-key")
+			t.Setenv("OTEL_OPENOBSERVE_TRACES_URL", endpoint)
+			t.Setenv("OTEL_OPENOBSERVE_AUTHORIZATION", testOpenObserveAuthorization("graft-ai-alloy", "o2oi_test-token"))
+
+			cfg, err := loadConfig()
+			if err != nil {
+				t.Fatalf("loadConfig: %v", err)
+			}
+			if cfg.openobserveTracesURL != "" || cfg.openobserveAuth != "" || cfg.openobserveDisableReason != "endpoint_invalid" || cfg.tempoURL == "" || cfg.lokiURL == "" || cfg.prometheusURL == "" {
+				t.Fatal("unsafe optional OpenObserve endpoint should be disabled without stopping existing backends")
+			}
+		})
 	}
 }
 

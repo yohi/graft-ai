@@ -24,22 +24,23 @@ printf '%s' 'test-hmac-key' >"${temp_secrets}/otel_hmac_key"
 printf '%s' 'test-admin-password' >"${temp_secrets}/grafana_admin_password"
 printf '%s' 'unused-tunnel-token' >"${temp_secrets}/cloudflared_token"
 
-project_name="graft-ai-otel-openobserve-smoke"
+project_name="graft-ai-otel-openobserve-smoke-$$-$(openssl rand -hex 8)"
 openobserve_host_port="5081"
 openobserve_url="http://127.0.0.1:${openobserve_host_port}"
 # First three octets of the smoke stack's private /24. Override if it collides
 # with another Docker network on this host.
 subnet_prefix="${OPENOBSERVE_SMOKE_SUBNET_PREFIX:-172.28.231}"
-svc_email="alloy@graft-ai.local"
-svc_password="$(openssl rand -base64 32)"
-
 root_basic="$(printf '%s:%s' "${smoke_root_email}" "${smoke_root_password}" | base64 -w0)"
+cleanup_owned=0
 
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
 cleanup() {
-  docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" -f "$dynamic_override_file" \
-    --project-name "$project_name" \
-    --profile openobserve --profile smoke \
-    down --volumes --remove-orphans >/dev/null 2>&1 || true
+  if [ "$cleanup_owned" -eq 1 ]; then
+    docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" -f "$dynamic_override_file" \
+      --project-name "$project_name" \
+      --profile openobserve --profile smoke \
+      down --volumes --remove-orphans >/dev/null 2>&1 || true
+  fi
   rm -rf -- "$temp_dir"
 }
 
@@ -76,7 +77,8 @@ wait_for_openobserve() {
 
 provision_ingestion_token() {
   echo "Provisioning OpenObserve ingestion token..."
-  local token_name="graft-ai-alloy-smoke-$(date +%s)-$(openssl rand -hex 4)"
+  local token_name
+  token_name="graft-ai-alloy-smoke-$(date +%s)-$(openssl rand -hex 4)"
   local create_response
   create_response="$(curl -sS -X POST \
     "${openobserve_url}/api/default/ingestion-tokens" \
@@ -145,8 +147,9 @@ assert_isolated_network() {
 
 assert_isolated_network
 
-# Phase 1: start only OpenObserve so we can provision a service account with a
-# credential known before the Alloy collector starts.
+# Phase 1: start only OpenObserve so we can provision an ingestion token before
+# the Alloy collector starts.
+cleanup_owned=1
 docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" \
   --project-name "$project_name" \
   --profile openobserve \
@@ -177,8 +180,6 @@ services:
       OTEL_OPENOBSERVE_AUTHORIZATION: ${openobserve_auth}
       OTEL_OPENOBSERVE_ROOT_EMAIL: ${smoke_root_email}
       OTEL_OPENOBSERVE_ROOT_PASSWORD: ${smoke_root_password}
-      OTEL_OPENOBSERVE_SERVICE_ACCOUNT_EMAIL: ${svc_email}
-      OTEL_OPENOBSERVE_SERVICE_ACCOUNT_PASSWORD: ${svc_password}
       OTEL_OPENOBSERVE_STARTUP_SETTLE_SECONDS: "0"
       OTEL_OPENOBSERVE_FLUSH_WAIT_SECONDS: "30"
     networks:

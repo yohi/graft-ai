@@ -65,6 +65,18 @@ Root のメールアドレスを指定する場合は、初回の `openobserve-u
 有効化と無効化は Alloy を再作成します。受信が短時間停止し、Alloy の
 キューに残っていたデータは、どの配送先の分も失われる可能性があります。
 
+## 配送とデータ範囲
+
+OpenObserve 配送は opt-in です。3 つのendpoint変数が未設定の場合、Alloyは
+OpenObserve配送先を作りません。配送するのは既存pipelineと同じredaction・許可
+リスト適用後のデータです。TraceとLogは既存samplerを共有し、Metricsは既存の
+sampling非依存集計を維持します。追加のpayload fieldは有効化できません。
+
+TracesとMetricsはOTLP/HTTP protobufを使います。Logsは既存Loki push形式を使い、
+`graft_ai_llm_logs` streamへ `model`、`status_code`、`env`、`gateway` labelを
+付けます。OpenObserveには独立したメモリ内backend queueがあります。Tempo、Loki、
+Prometheusのqueueと配送先は独立したままで、Alloy再起動後のqueue保持はありません。
+
 ### 設定値
 
 シェルで export するか、`make` に渡してください。Credential 生成スクリプトは
@@ -133,6 +145,11 @@ Trace を元にするパネルは、サンプリングされた Trace のみが�
 Alloy は organization の **Ingestion Token** を使います。データの送信は
 できますが、読み取り、検索、ユーザー、Dashboard、token の各 API は `401` を
 返します。Root ログインではありません。
+OpenObserve OSS v1.3.0 では、`o2oi_` で始まるtoken値をBasic認証のpasswordに、
+メール形式ではないtoken名をusernameに使います。セットアップスクリプトがRoot
+認証情報を送る先はHTTP loopback URLだけです。メール形式のtoken名やuser/service
+account認証情報は拒否します。token認証または任意endpointが未設定・不正の場合、
+AlloyはOpenObserve配送だけを無効化し、Tempo、Loki、Prometheusは維持します。
 
 OpenObserve は `default` という有効な token も自動作成します。graft-ai は
 使わないため、他で不要なら同じ手順で無効化してください。
@@ -153,7 +170,10 @@ OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
 
 ## Volume とデータの保護
 
-- データは `graft-ai-otel_openobserve-data` Volume にあり、30 日間保持します。
+- データは永続 `graft-ai-otel_openobserve-data` Volume に保存されます。Compose
+  設定は `ZO_COMPACT_DATA_RETENTION_DAYS=30` ですが、payload保持の実測は未実施で、
+  30日例外のOwner承認記録も確認できていません。これは未検証の設定値であり、
+  保持保証ではありません。
 - このスタックに対して **`docker compose down -v` や `docker volume rm` を
   実行しないでください**。`make openobserve-down` はすべての Volume を残します。
 - Volume は初回起動時の Root ログインを保持します。`openobserve.env` を一緒に
@@ -189,9 +209,11 @@ OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
 | `Pool overlaps` | サブネットの競合を参照 |
 | パネルが空 | 時間範囲、サンプリング、配送が有効かを確認 |
 
-`make openobserve-smoke` は専用のネットワーク、Volume、一時的な認証情報を
-作ります。`172.28.231.0/24` を使い、`OPENOBSERVE_SMOKE_SUBNET_PREFIX` で
-変更できます。
+`make openobserve-smoke` は実行ごとに専用Compose project、ネットワーク、Volume、
+一時的な認証情報を作ります。起動を試みた後は、その実行が所有するprojectだけを
+cleanupします。portまたはsubnetが競合した場合は失敗し、別projectやVolumeは削除
+しません。既定subnetは `172.28.231.0/24` です。
+`OPENOBSERVE_SMOKE_SUBNET_PREFIX` で変更できます。
 
 ## Rollback
 
@@ -216,12 +238,16 @@ Tempo、Loki、Prometheus への配送は継続します。OpenObserve の Volum
 - agent 名、session ID、tool 名は収集していません（既存の属性許可リスト）。
   Agent の状況は Span 名と親子関係でのみ確認できます。
 - Trace と Log の関連付けは、Log の `message` 内の `trace_id` を検索します。
+- OTLPのHTTP 200でも部分成功を表す場合があります。Alloy dispatcherは上限付き応答
+  fieldだけを観測し、部分受理されたrequestを再送しません。error textは記録せず、
+  Loki pushは別のHTTP契約として扱います。
 - 未検証: 高負荷、30 日間の保持、重複や不正な入力、Cloudflare Tunnel 経由の
   アクセス。
 
 ## 将来の Cloudflare 公開方針
 
-現時点では設定していません。UI を公開する場合は、次の方針に従います。
+このローカル統合では設定も承認もしていません。この節は将来向けの確認事項であり、
+公開の承認ではありません。別途公開が承認された場合は、次の方針に従います。
 
 1. Cloudflare **Free** プランと既存の managed Tunnel を使います。先に現行の
    プラン上限を確認し、有料機能や従量課金は追加しません。

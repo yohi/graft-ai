@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -27,6 +29,7 @@ type config struct {
 	openobserveTracesURL     string
 	openobserveMetricsURL    string
 	openobserveLogsURL       string
+	openobserveDisableReason string
 	tempoAuth                string
 	lokiAuth                 string
 	prometheusAuth           string
@@ -66,16 +69,40 @@ func loadConfig() (config, error) {
 		return config{}, err
 	}
 	openobserveTracesURL, err := optionalEndpointEnv("OTEL_OPENOBSERVE_TRACES_URL")
+	openobserveEndpointInvalid := err != nil
 	if err != nil {
-		return config{}, err
+		openobserveTracesURL = ""
 	}
 	openobserveMetricsURL, err := optionalEndpointEnv("OTEL_OPENOBSERVE_METRICS_URL")
 	if err != nil {
-		return config{}, err
+		openobserveEndpointInvalid = true
+		openobserveMetricsURL = ""
 	}
 	openobserveLogsURL, err := optionalEndpointEnv("OTEL_OPENOBSERVE_LOGS_URL")
 	if err != nil {
-		return config{}, err
+		openobserveEndpointInvalid = true
+		openobserveLogsURL = ""
+	}
+	openobserveDisableReason := ""
+	openobserveEndpointRequested := strings.TrimSpace(os.Getenv("OTEL_OPENOBSERVE_TRACES_URL")) != "" ||
+		strings.TrimSpace(os.Getenv("OTEL_OPENOBSERVE_METRICS_URL")) != "" ||
+		strings.TrimSpace(os.Getenv("OTEL_OPENOBSERVE_LOGS_URL")) != ""
+	openobserveAuth := strings.TrimSpace(os.Getenv("OTEL_OPENOBSERVE_AUTHORIZATION"))
+	if openobserveEndpointRequested {
+		switch {
+		case openobserveEndpointInvalid:
+			openobserveDisableReason = "endpoint_invalid"
+		case !validOpenObserveIngestionAuthorization(openobserveAuth):
+			if openobserveAuth == "" {
+				openobserveDisableReason = "auth_missing"
+			} else {
+				openobserveDisableReason = "auth_invalid"
+			}
+		}
+	}
+	if openobserveDisableReason != "" {
+		openobserveTracesURL, openobserveMetricsURL, openobserveLogsURL = "", "", ""
+		openobserveAuth = ""
 	}
 	lokiPayloadEnabled, lokiPayloadDisableReason := cloudLogsPayloadDecision(lokiURL)
 	return config{
@@ -92,11 +119,36 @@ func loadConfig() (config, error) {
 		openobserveTracesURL:     openobserveTracesURL,
 		openobserveMetricsURL:    openobserveMetricsURL,
 		openobserveLogsURL:       openobserveLogsURL,
+		openobserveDisableReason: openobserveDisableReason,
 		tempoAuth:                strings.TrimSpace(os.Getenv("OTEL_TEMPO_AUTHORIZATION")),
 		lokiAuth:                 strings.TrimSpace(os.Getenv("OTEL_LOKI_AUTHORIZATION")),
 		prometheusAuth:           strings.TrimSpace(os.Getenv("OTEL_PROMETHEUS_AUTHORIZATION")),
-		openobserveAuth:          strings.TrimSpace(os.Getenv("OTEL_OPENOBSERVE_AUTHORIZATION")),
+		openobserveAuth:          openobserveAuth,
 	}, nil
+}
+
+func validOpenObserveIngestionAuthorization(value string) bool {
+	value = strings.TrimSpace(value)
+	if !strings.HasPrefix(value, "Basic ") {
+		return false
+	}
+	decoded, err := base64.StdEncoding.Strict().DecodeString(strings.TrimPrefix(value, "Basic "))
+	if err != nil {
+		return false
+	}
+	username, token, ok := strings.Cut(string(decoded), ":")
+	if !ok || username == "" || token == "" || !strings.HasPrefix(token, "o2oi_") {
+		return false
+	}
+	for _, character := range username {
+		if !(character >= 'a' && character <= 'z') &&
+			!(character >= 'A' && character <= 'Z') &&
+			!(character >= '0' && character <= '9') &&
+			character != '-' && character != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func requiredSecret(environmentName, fileEnvironmentName string) (string, error) {
@@ -131,10 +183,18 @@ func optionalEndpointEnv(name string) (string, error) {
 		return "", nil
 	}
 	parsed, err := url.Parse(value)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
-		return "", fmt.Errorf("%s must be an HTTP(S) URL without embedded credentials or empty", name)
+	if err != nil || parsed.Host == "" || parsed.Scheme != "http" || parsed.User != nil || !isLocalOpenObserveHost(parsed.Hostname()) {
+		return "", fmt.Errorf("%s must use the local OpenObserve HTTP endpoint without embedded credentials or empty", name)
 	}
 	return value, nil
+}
+
+func isLocalOpenObserveHost(host string) bool {
+	if host == "openobserve" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func authHeader(value string) map[string]string {

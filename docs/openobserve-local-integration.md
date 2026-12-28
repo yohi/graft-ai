@@ -64,6 +64,20 @@ recreates Alloy without it**, which silently disables delivery. Run
 Enabling or disabling recreates Alloy. Ingestion is briefly unavailable, and
 data still queued in Alloy for any backend can be lost.
 
+## Delivery and data scope
+
+OpenObserve delivery is opt-in. With its three endpoint variables unset, Alloy
+does not create OpenObserve destinations. The backend receives the same
+redacted, allowlisted output as the existing pipeline. Trace and log delivery
+shares the existing sampler; metrics retain their sampling-independent
+aggregation. The backend cannot opt into additional payload fields.
+
+Traces and metrics use OTLP/HTTP protobuf. Logs use the existing Loki push format
+and the `graft_ai_llm_logs` stream with `model`, `status_code`, `env`, and
+`gateway` labels. OpenObserve has separate in-memory backend queues; the existing
+Tempo, Loki and Prometheus queues and destinations remain independent. Queues do
+not survive an Alloy restart.
+
 ### Settings
 
 Export these in the shell or pass them to `make`. The credential script does not
@@ -130,6 +144,13 @@ reports an error until its stream has received data.
 
 Alloy uses an organization **ingestion token**. It can send data; reading,
 searching, user, dashboard and token APIs return `401`. It is not the root login.
+For OpenObserve OSS v1.3.0, the token value (prefixed `o2oi_`) is the Basic-auth
+password and the non-email token name is the username. The setup script sends
+root credentials only to an HTTP loopback URL for local setup. It rejects
+email-shaped token names and user/service-account credentials. Alloy disables
+only the optional OpenObserve destinations when the token authorization or an
+optional endpoint is missing or malformed; Tempo, Loki and Prometheus remain
+configured.
 
 OpenObserve also creates an enabled token named `default`, which graft-ai does
 not use. Disable it the same way if nothing else needs it.
@@ -150,8 +171,11 @@ without repeating the variable.
 
 ## Volumes and data
 
-- Data lives in the `graft-ai-otel_openobserve-data` volume, retained for 30
-  days.
+- Data lives in the persistent `graft-ai-otel_openobserve-data` volume. Compose
+  currently sets `ZO_COMPACT_DATA_RETENTION_DAYS=30`, but actual payload
+  retention has not been verified and no Owner approval record for a 30-day
+  exception was found. This is an unverified configuration value, not a
+  retention guarantee.
 - **Do not run `docker compose down -v` or `docker volume rm`** on this stack.
   `make openobserve-down` keeps all volumes.
 - The volume keeps the root login it was first started with. Keep
@@ -187,9 +211,11 @@ access.
 | `Pool overlaps` | See subnet conflicts |
 | Empty panels | Time range, sampling, and whether delivery is enabled |
 
-`make openobserve-smoke` creates its own network, volumes and temporary
-credentials. It needs `172.28.231.0/24`; change the prefix with
-`OPENOBSERVE_SMOKE_SUBNET_PREFIX`.
+`make openobserve-smoke` creates a per-run Compose project, network, volume and
+temporary credentials. It cleans only that run's project after it has attempted
+startup. A port or subnet conflict fails the smoke run; it must not remove
+another project or volume. The default subnet is `172.28.231.0/24`; change the
+prefix with `OPENOBSERVE_SMOKE_SUBNET_PREFIX`.
 
 ## Rollback
 
@@ -214,12 +240,17 @@ credentials and dashboards are kept; `make openobserve-up` and
 - Agent name, session ID and tool name are not collected (existing attribute
   allowlist). Span names and parent-child links are the only agent view.
 - Trace-log correlation searches `trace_id` inside the log `message`.
+- An OTLP HTTP 200 can report partial success. The Alloy dispatcher observes
+  only bounded response fields and does not retry a partially accepted request;
+  error text is not logged. Loki push responses use their separate HTTP contract.
 - Not verified: high load, 30-day retention, duplicate or malformed input,
   access through Cloudflare Tunnel.
 
 ## Future publication through Cloudflare
 
-Not configured. When publishing the UI, keep this policy:
+Not configured or authorized by this local integration. This is a future
+checklist, not approval to publish. If publication is separately approved, keep
+this policy:
 
 1. Use the Cloudflare **Free** plan with the existing managed Tunnel. Confirm the
    current plan limits first; do not add paid or usage-based features.

@@ -106,6 +106,40 @@ func TestRedactor_preserves_safe_numeric_strings_and_duration_alias(t *testing.T
 	}
 }
 
+func TestRedactor_preserves_exact_large_integer_numeric_strings(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"input_tokens":  rawJSON(t, `9007199254740993`),
+		"output_tokens": rawJSON(t, `"9007199254740993"`),
+	}}
+
+	redacted, _ := NewRedactor().Redact(span)
+	for _, key := range []string{"input_tokens", "output_tokens"} {
+		if got := string(redacted.Attributes[key]); got != "9007199254740993" {
+			t.Errorf("%s = %s, want exact integer 9007199254740993", key, got)
+		}
+	}
+}
+
+func TestRedactor_rejectsNullParentSpanID_butKeepsValidValues(t *testing.T) {
+	span := Span{Attributes: map[string]json.RawMessage{
+		"parent_span_id": rawJSON(t, `null`),
+	}}
+	redacted, _ := NewRedactor().Redact(span)
+	if _, ok := redacted.Attributes["parent_span_id"]; ok {
+		t.Fatal("null parent_span_id survived redaction")
+	}
+
+	for _, value := range []string{`""`, `"0123456789abcdef"`} {
+		span := Span{Attributes: map[string]json.RawMessage{
+			"parent_span_id": rawJSON(t, value),
+		}}
+		redacted, _ := NewRedactor().Redact(span)
+		if got := string(redacted.Attributes["parent_span_id"]); got != value {
+			t.Errorf("parent_span_id = %s, want %s", got, value)
+		}
+	}
+}
+
 func TestRedactor_requires_exact_integer_usage_values_without_rounding(t *testing.T) {
 	span := Span{Attributes: map[string]json.RawMessage{
 		"input_tokens":  rawJSON(t, `9007199254740993`),

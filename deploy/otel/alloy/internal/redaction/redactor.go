@@ -186,6 +186,12 @@ func sanitizeAttributeValue(key string, value json.RawMessage) (json.RawMessage,
 			return nil, false
 		}
 		if len(bytes.TrimSpace(value)) > 0 && bytes.TrimSpace(value)[0] == '"' {
+			var text string
+			if json.Unmarshal(bytes.TrimSpace(value), &text) == nil &&
+				json.Valid([]byte(text)) &&
+				!bytes.ContainsAny([]byte(text), ".eE") {
+				return json.RawMessage(text), true
+			}
 			return json.RawMessage(strconv.FormatFloat(number, 'f', -1, 64)), true
 		}
 		return append(json.RawMessage(nil), bytes.TrimSpace(value)...), true
@@ -220,7 +226,8 @@ func sanitizeAttributeValue(key string, value json.RawMessage) (json.RawMessage,
 		}
 	case "parent_span_id":
 		var text string
-		if json.Unmarshal(value, &text) != nil || text != "" && !hexIDPattern.MatchString(text) {
+		trimmed := bytes.TrimSpace(value)
+		if bytes.Equal(trimmed, []byte("null")) || json.Unmarshal(trimmed, &text) != nil || text != "" && !hexIDPattern.MatchString(text) {
 			return nil, false
 		}
 		encoded, err := json.Marshal(text)

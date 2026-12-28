@@ -87,7 +87,7 @@ func normalizeAttributes(attributes map[string]json.RawMessage, span *tracepb.Sp
 		canonical string
 		aliases   []string
 	}{
-		{canonical: "gen_ai.provider.name", aliases: []string{"gen_ai.model.provider", "provider"}},
+		{canonical: "gen_ai.provider.name", aliases: []string{"gen_ai.model.provider", "provider", "gen_ai.system"}},
 		{canonical: "model", aliases: []string{"gen_ai.request.model"}},
 		{canonical: "provider", aliases: []string{"gen_ai.model.provider", "gen_ai.provider.name", "gen_ai.system"}},
 		{canonical: "gen_ai.usage.input_tokens", aliases: []string{"input_tokens"}},

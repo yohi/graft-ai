@@ -212,6 +212,23 @@ func TestDecodeSpans_normalizesCloudflareGenAIProvider(t *testing.T) {
 	}
 }
 
+func TestDecodeSpans_normalizesGenAISystemProviderName(t *testing.T) {
+	payload := requestSpanOTLPBody(t, []*commonpb.KeyValue{
+		stringAttribute("gen_ai.system", "provider-system"),
+	})
+
+	spans, err := decodeSpans(payload, "application/x-protobuf")
+	if err != nil {
+		t.Fatalf("decodeSpans() error = %v", err)
+	}
+	if got := string(spans[0].Attributes["gen_ai.provider.name"]); got != `"provider-system"` {
+		t.Fatalf("gen_ai.provider.name = %s, want %q", got, "provider-system")
+	}
+	if got := string(spans[0].Attributes["provider"]); got != `"provider-system"` {
+		t.Fatalf("provider = %s, want %q", got, "provider-system")
+	}
+}
+
 func TestDecodeSpans_does_not_infer_response_model_from_request_model(t *testing.T) {
 	payload := requestSpanOTLPBody(t, []*commonpb.KeyValue{
 		stringAttribute("gen_ai.request.model", "request-model"),

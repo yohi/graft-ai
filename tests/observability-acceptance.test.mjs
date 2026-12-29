@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  canariesAbsent,
+  matchesRecentSyntheticMetric,
+  matchesSyntheticLokiTrace,
+  matchesSyntheticTrace,
+} from "../deploy/otel/scripts/observability-acceptance.mjs";
+import { verifyOpenObserveCompose } from "../deploy/otel/scripts/verify-openobserve-compose.mjs";
+
+const acceptance = {
+  traceId: "0123456789abcdef0123456789abcdef",
+  model: "graft-acceptance-model-01234567",
+  promptCanary: "GRAFT_PROMPT_CANARY_0123456789abcdef0123456789abcdef",
+  completionCanary: "GRAFT_COMPLETION_CANARY_01234567",
+};
+
+test("trace matches only the requested synthetic trace with both canaries absent", () => {
+  const trace = {
+    trace_id: acceptance.traceId,
+    gen_ai_response_model: acceptance.model,
+    span_id: "0123456789abcdef",
+    attributes: { payload_dropped: true },
+  };
+  assert.equal(matchesSyntheticTrace(trace, acceptance), true);
+  assert.equal(
+    matchesSyntheticTrace(
+      { ...trace, body: acceptance.promptCanary },
+      acceptance,
+    ),
+    false,
+  );
+  assert.equal(matchesSyntheticTrace({ ...trace, trace_id: "different" }, acceptance), false);
+});
+
+test("Loki requires the target trace and a redacted record before canary absence passes", () => {
+  const response = {
+    data: {
+      result: [{
+        values: [[
+          "1",
+          JSON.stringify({
+            trace_id: acceptance.traceId,
+            payload_dropped: true,
+          }),
+        ]],
+      }],
+    },
+  };
+  assert.equal(matchesSyntheticLokiTrace(response, acceptance), true);
+  assert.equal(
+    matchesSyntheticLokiTrace(
+      { data: { result: [{ values: [["1", acceptance.promptCanary]] }] } },
+      acceptance,
+    ),
+    false,
+  );
+});
+
+test("Prometheus requires a recent matching sample and does not accept old or canary-bearing data", () => {
+  const now = 1_800_000_000_000;
+  const response = {
+    data: {
+      result: [{
+        metric: {
+          __name__: "ai_gateway_requests_total",
+          model: acceptance.model,
+          provider: "graft-acceptance-provider",
+          gateway: "graft-acceptance",
+          env: "synthetic-acceptance",
+          status_code: "200",
+        },
+        value: [now / 1000, "1"],
+      }],
+    },
+  };
+  assert.equal(matchesRecentSyntheticMetric(response, { ...acceptance, now }), true);
+  assert.equal(
+    matchesRecentSyntheticMetric(response, { ...acceptance, now: now + 601_000 }),
+    false,
+  );
+  assert.equal(canariesAbsent({ body: acceptance.completionCanary }, acceptance), false);
+});
+
+test("Compose validation matches the trusted proxy address and reports a private bind explicitly", () => {
+  const config = {
+    services: {
+      alloy: {
+        environment: { OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.10/32" },
+        ports: [{
+          host_ip: "192.168.1.103",
+          published: "4318",
+          target: 4318,
+          protocol: "tcp",
+        }],
+      },
+      cloudflared: { networks: { otel: { ipv4_address: "192.168.1.10" } } },
+    },
+  };
+  const result = verifyOpenObserveCompose(config, {
+    expectedLanAddress: "192.168.1.103",
+  });
+  assert.deepEqual(result, [
+    "trusted-proxy=PASS",
+    "alloy-listener=PASS (192.168.1.103:4318)",
+  ]);
+});
+
+test("Compose validation rejects wildcard binds and mismatched trusted proxy addresses", () => {
+  const base = {
+    services: {
+      alloy: {
+        environment: { OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.20/32" },
+        ports: [{ host_ip: "0.0.0.0", published: "4318", target: 4318 }],
+      },
+      cloudflared: { networks: { otel: { ipv4_address: "192.168.1.10" } } },
+    },
+  };
+  assert.throws(() => verifyOpenObserveCompose(base), /trusted proxy/i);
+  assert.throws(
+    () =>
+      verifyOpenObserveCompose({
+        ...base,
+        services: {
+          ...base.services,
+          alloy: {
+            ...base.services.alloy,
+            environment: { OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.10/32" },
+          },
+        },
+      }),
+    /wildcard/i,
+  );
+});
+
+test("Compose validation does not pass an override when its trusted proxy address is unknown", () => {
+  const result = verifyOpenObserveCompose({
+    services: {
+      alloy: { environment: { OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.10/32" } },
+    },
+  });
+  assert.match(result[0], /^trusted-proxy=UNVERIFIED/);
+  assert.equal(
+    verifyOpenObserveCompose(
+      {
+        services: {
+          alloy: { environment: { OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.10/32" } },
+        },
+      },
+      { expectedTrustedProxyAddress: "192.168.1.10" },
+    )[0],
+    "trusted-proxy=PASS",
+  );
+});

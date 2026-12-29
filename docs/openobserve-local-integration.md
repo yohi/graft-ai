@@ -8,28 +8,85 @@ Analytics PostgreSQL and Metabase stay in place.
 
 ## Prerequisites
 
-- Docker with Compose v2.24.4 or later, plus `make`, `curl`, `jq` and `openssl`.
+- Docker with Compose v2.24.4 or later, plus `make`, `curl`, `jq`, `openssl` and
+  Go 1.26.6 (used offline to generate the synthetic Protobuf fixture).
 - The existing stack's secrets under `deploy/otel/secrets/`
   (`otel_ingest_token`, `otel_hmac_key`, `grafana_admin_password`). See
   [Free Tier AI Gateway + OTel](free-tier-ai-gateway-otel.md).
 - Run all commands from the repository root.
 
-## First start
+## Routine operations
 
 ```bash
-make openobserve-up      # creates the root login if missing, starts OpenObserve
-make openobserve-enable  # creates Alloy's token if missing, enables delivery
+make observability-setup
+make observability-up
+make observability-smoke
+make observability-status
 ```
 
-`openobserve-up` creates the `graft-ai-otel` network when it does not exist.
-`openobserve-enable` starts Tempo, Loki and Prometheus if they are not running
-(without recreating running ones), rebuilds Alloy from the current source and
-recreates it.
+`observability-setup` starts OpenObserve and reuses existing root and Alloy
+credentials, creating only missing credentials. `observability-up` starts
+missing Tempo, Loki and Prometheus without recreating running backends, then
+recreates Alloy with the required OpenObserve delivery overlay. Delivery
+enablement briefly interrupts ingestion and can lose queued data.
+An existing rejected or malformed Alloy credential is preserved and causes setup
+to stop; the command does not rotate or replace it.
 
 The UI is at `http://127.0.0.1:5080`. The login is in
 `deploy/otel/secrets/openobserve.env`.
 
-Both commands are safe to repeat. Neither prints a credential.
+To stop OpenObserve delivery and the OpenObserve container without touching
+other backends or volumes, run:
+
+```bash
+make observability-down
+```
+
+The legacy `openobserve-*` and `otel-*` targets remain available. Normal
+operation does not require them.
+
+### External Access smoke
+
+The normal `observability-smoke` runs an isolated local Compose project. It does
+not contact Cloudflare or the operational stack. To send one synthetic
+OTLP/HTTP Protobuf trace through an explicitly configured Access/Tunnel
+endpoint, set the endpoint and run the separate interactive target:
+
+```bash
+export OTEL_SMOKE_EXTERNAL_URL='https://<your-otel-host>/v1/traces'
+make observability-smoke-external
+```
+
+It prompts without echo for the Access Client ID, Access Client Secret, and
+receiver bearer token. It suppresses response headers and body. HTTP 2xx means
+ingress receipt only; it does not verify backend delivery or canary
+non-persistence. The local smoke verifies delivery to OpenObserve Traces/Logs/Metrics,
+Tempo, Loki and Prometheus. External backend verification remains unverified
+until the matching trace is inspected in the operational backends.
+
+For setup, both local and external smoke use a generated unique trace/span ID,
+23 input tokens, 11 output tokens, 34 total tokens, a 183 ms duration, and
+unique synthetic Prompt/Completion canaries. The local smoke reports a backend
+as PASS only after matching data is found and canaries are absent; unavailable
+or inconclusive backends are reported as SKIP or UNVERIFIED, not as success.
+
+### Update
+
+```bash
+git pull --ff-only
+make observability-up
+make observability-smoke
+```
+
+### Cloudflare first-time checklist
+
+- Reuse the existing Tunnel and verify its service points to the Alloy receiver.
+- Protect the UI hostname with the existing Access application.
+- Configure OTel Service Auth for the receiver hostname.
+- Verify both DNS hostnames route through the expected Tunnel.
+- Select Protobuf in the Gateway Exporter.
+- Add the required Access service-token headers and receiver `Authorization:
+  Bearer ...` header to the exporter.
 
 | File in `deploy/otel/secrets/`   | Content                                        | Used by            |
 | -------------------------------- | ---------------------------------------------- | ------------------ |
@@ -58,8 +115,8 @@ OpenObserve data.
 
 Delivery is defined in `deploy/otel/docker-compose.openobserve-delivery.yml`.
 **Running `docker compose -f deploy/otel/docker-compose.yml up -d` by itself
-recreates Alloy without it**, which silently disables delivery. Run
-`make openobserve-enable` afterwards.
+recreates Alloy without it**, which silently disables delivery. Use
+`make observability-up` or `make openobserve-enable` instead.
 
 Enabling or disabling recreates Alloy. Ingestion is briefly unavailable, and
 data still queued in Alloy for any backend can be lost.
@@ -109,6 +166,17 @@ read `deploy/otel/.env`.
 | `OPENOBSERVE_CPU_LIMIT` / `OPENOBSERVE_MEMORY_LIMIT` | `1.0` / `2G`                                           |
 | `OPENOBSERVE_TOKEN_NAME`                             | `graft-ai-alloy`                                       |
 | `OTEL_COMPOSE_FLAGS`                                 | empty; extra Compose files, such as the override below |
+| `OTEL_EXPECTED_LAN_ADDRESS`                          | unset; expected Alloy bind address when a host listener is configured |
+| `OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS`                | unset; expected cloudflared address when the tunnel profile is not loaded |
+
+Setup and status verify that Alloy trusts the configured `cloudflared` address.
+If an operator override publishes Alloy on the host, set
+`OTEL_EXPECTED_LAN_ADDRESS` to the intended bind address; without it the address
+is reported as UNVERIFIED. No host address is hard-coded.
+If a custom override changes the cloudflared IP, set
+`OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS` to that address; otherwise the override
+check is reported as UNVERIFIED. The base config's trusted proxy contract is
+still checked by `otel-validate`.
 
 ### Subnet conflicts
 
@@ -137,8 +205,8 @@ networks:
         - subnet: 192.168.250.0/24
 ```
 
-Pass `OTEL_COMPOSE_FLAGS="-f my-subnet.yml"` to **every** `make openobserve-*`
-command.
+Pass `OTEL_COMPOSE_FLAGS="-f my-subnet.yml"` to every `make observability-*`
+or `make openobserve-*` command that uses Compose.
 
 ## Dashboard
 

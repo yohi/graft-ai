@@ -144,20 +144,19 @@ test("rerun with a working credential changes nothing", async (t) => {
   assert.ok(!existsSync(join(dir, "openobserve-alloy.env.previous")));
 });
 
-test("a rejected credential is replaced and the previous file is kept", async (t) => {
+test("a rejected existing credential is preserved and never rotated automatically", async (t) => {
   const dir = tempSecrets(t);
   const oo = await fakeOpenObserve(t, [{ name: "graft-ai-alloy", token: tokenValue("c"), enabled: true }]);
   const stale = `OTEL_OPENOBSERVE_AUTHORIZATION=${basic("graft-ai-alloy", tokenValue("s"))}\n`;
   // A hand-written file may be world-readable; neither copy may stay that way.
   writeFileSync(join(dir, "openobserve-alloy.env"), stale, { mode: 0o644 });
   const result = await prepare(dir, [], { OPENOBSERVE_URL: oo.url });
-  assert.equal(result.code, 0, result.output);
+  assert.notEqual(result.code, 0);
   assert.equal(oo.creates, 0);
-  assert.match(read(dir, "openobserve-alloy.env"), new RegExp(basic("graft-ai-alloy", tokenValue("c"))));
-  assert.equal(read(dir, "openobserve-alloy.env.previous"), stale);
-  for (const name of ["openobserve-alloy.env", "openobserve-alloy.env.previous"]) {
-    assert.equal(statSync(join(dir, name)).mode & 0o777, 0o600, name);
-  }
+  assert.equal(read(dir, "openobserve-alloy.env"), stale);
+  assert.ok(!existsSync(join(dir, "openobserve-alloy.env.previous")));
+  assert.match(result.output, /credential was not changed/i);
+  assert.equal(statSync(join(dir, "openobserve-alloy.env")).mode & 0o777, 0o600);
 });
 
 test("a disabled token is not re-enabled or written", async (t) => {
@@ -181,7 +180,7 @@ test("a working replacement token is kept without repeating its name", async (t)
   assert.equal(read(dir, "openobserve-alloy.env"), written);
 });
 
-test("a user or service account credential is replaced by an ingestion token", async (t) => {
+test("a user or service account credential is preserved and rejected without rotation", async (t) => {
   const dir = tempSecrets(t);
   const oo = await fakeOpenObserve(t, [{ name: "svc@graft-ai.local", token: tokenValue("x"), enabled: true }]);
   writeFileSync(
@@ -190,8 +189,9 @@ test("a user or service account credential is replaced by an ingestion token", a
     { mode: 0o600 },
   );
   const result = await prepare(dir, [], { OPENOBSERVE_URL: oo.url });
-  assert.equal(result.code, 0, result.output);
-  assert.match(read(dir, "openobserve-alloy.env"), new RegExp(basic("graft-ai-alloy", tokenValue("1"))));
+  assert.notEqual(result.code, 0);
+  assert.match(read(dir, "openobserve-alloy.env"), new RegExp(basic("svc@graft-ai.local", tokenValue("x"))));
+  assert.equal(oo.creates, 0);
 });
 
 test("credential requests ignore curl proxy environment and curlrc", async (t) => {
@@ -436,6 +436,106 @@ test("openobserve-down stops only OpenObserve", () => {
   const plan = execFileSync("make", ["-n", "openobserve-down"], { cwd: root, encoding: "utf8" });
   assert.match(plan, /rm --stop --force openobserve\s*$/m);
   assert.doesNotMatch(plan, /\sdown(\s|$)|--volumes|\s-v\s/);
+});
+
+test("observability targets expose safe setup, up, status, smoke and down flows", () => {
+  const setup = execFileSync("make", ["-n", "observability-setup"], { cwd: root, encoding: "utf8" });
+  const up = execFileSync("make", ["-n", "observability-up"], { cwd: root, encoding: "utf8" });
+  const status = execFileSync("make", ["-n", "observability-status"], { cwd: root, encoding: "utf8" });
+  const smoke = execFileSync("make", ["-n", "observability-smoke"], { cwd: root, encoding: "utf8" });
+  const down = execFileSync("make", ["-n", "observability-down"], { cwd: root, encoding: "utf8" });
+
+  assert.match(setup, /verify-otel-config\.mjs/);
+  assert.match(setup, /verify-openobserve-compose\.mjs/);
+  assert.match(setup, /prepare-openobserve-credentials\.sh root/);
+  assert.match(setup, /docker compose .*docker-compose\.openobserve\.yml.*--profile openobserve up -d openobserve/);
+  assert.match(up, /docker-compose\.openobserve-delivery\.yml/);
+  assert.match(up, /--no-recreate tempo loki prometheus/);
+  assert.match(status, /ps openobserve alloy tempo loki prometheus/);
+  assert.match(status, /verify-openobserve-compose\.mjs/);
+  assert.match(smoke, /openobserve-compose-smoke\.test\.sh/);
+  assert.match(down, /rm --stop --force openobserve/);
+  assert.doesNotMatch(down, /down\s+(-v|--volumes)|volume rm/);
+});
+
+test("observability up preserves user Compose overrides before the mandatory delivery overlay", () => {
+  const plan = execFileSync(
+    "make",
+    ["-n", "observability-up"],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, OTEL_COMPOSE_FLAGS: "-f operator-subnet.yml" },
+    },
+  );
+  const deliveryLine = plan
+    .split("\n")
+    .find((line) => line.includes("docker-compose.openobserve-delivery.yml"));
+  assert.ok(deliveryLine, "delivery overlay must be part of Alloy recreation");
+  assert.ok(
+    deliveryLine.indexOf("docker-compose.openobserve.yml") <
+      deliveryLine.indexOf("operator-subnet.yml") &&
+      deliveryLine.indexOf("operator-subnet.yml") <
+      deliveryLine.indexOf("docker-compose.openobserve-delivery.yml"),
+    deliveryLine,
+  );
+  assert.match(deliveryLine, /--project-name graft-ai-otel/);
+  assert.match(deliveryLine, /--profile openobserve/);
+});
+
+test("isolated OpenObserve smoke sends a generated Protobuf payload with bounded backend checks", () => {
+  const composeSmoke = readFileSync(
+    join(root, "deploy/otel/tests/openobserve-compose-smoke.test.sh"),
+    "utf8",
+  );
+  const smoke = readFileSync(
+    join(root, "deploy/otel/scripts/openobserve-smoke.mjs"),
+    "utf8",
+  );
+  assert.match(composeSmoke, /go run \.\/cmd\/otel-acceptance/);
+  assert.match(composeSmoke, /OTEL_SMOKE_PROTOBUF_FILE: \/tmp\/synthetic-acceptance\.pb/);
+  assert.match(composeSmoke, /synthetic-acceptance\.pb:ro/);
+  assert.match(smoke, /application\/x-protobuf/);
+  for (const backend of ["prometheus", "loki", "tempo"]) {
+    assert.match(smoke, new RegExp(`OTEL_SMOKE_${backend.toUpperCase()}_URL`));
+  }
+  assert.match(smoke, /GRAFT_PROMPT_CANARY_/);
+  assert.match(smoke, /GRAFT_COMPLETION_CANARY_/);
+  assert.match(smoke, /async function runSmokeTest\(\) \{\s*const payload = protobufFile/);
+});
+
+test("external smoke is an explicit opt-in and keeps credentials out of argv and output", () => {
+  const plan = execFileSync(
+    "make",
+    ["-n", "observability-smoke-external"],
+    { cwd: root, encoding: "utf8" },
+  );
+  const source = readFileSync(
+    join(root, "deploy/otel/scripts/observability-external-smoke.sh"),
+    "utf8",
+  );
+  assert.match(plan, /observability-external-smoke\.sh/);
+  assert.match(source, /read -r -s/);
+  assert.match(source, /--header @-/);
+  assert.match(source, /--output \/dev\/null/);
+  assert.doesNotMatch(source, /--location|--verbose|set -x/);
+});
+
+test("external smoke exits before prompting when no HTTPS endpoint is configured", () => {
+  const script = join(root, "deploy/otel/scripts/observability-external-smoke.sh");
+  assert.throws(
+    () =>
+      execFileSync("bash", [script], {
+        cwd: root,
+        env: { ...process.env, OTEL_SMOKE_EXTERNAL_URL: "" },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    (error) =>
+      error.status === 2 &&
+      `${error.stdout}${error.stderr}`.includes("Set OTEL_SMOKE_EXTERNAL_URL") &&
+      !`${error.stdout}${error.stderr}`.includes("CF-Access-Client-Id"),
+  );
 });
 
 test("dashboard is importable, auto-refreshing and free of credentials", () => {

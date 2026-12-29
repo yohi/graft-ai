@@ -7,6 +7,7 @@ oo_compose_file="${repo_root}/deploy/otel/docker-compose.openobserve.yml"
 temp_dir="$(mktemp -d)"
 static_override_file="${temp_dir}/docker-compose.openobserve-smoke-static.override.yml"
 dynamic_override_file="${temp_dir}/docker-compose.openobserve-smoke-dynamic.override.yml"
+protobuf_payload="${temp_dir}/synthetic-acceptance.pb"
 # Create a placeholder so the cleanup trap can reference the dynamic override
 # even before Phase 2 writes the real content.
 printf 'services:\n' >"${dynamic_override_file}"
@@ -27,6 +28,7 @@ printf '%s' 'unused-tunnel-token' >"${temp_secrets}/cloudflared_token"
 project_name="graft-ai-otel-openobserve-smoke-$$-$(openssl rand -hex 8)"
 openobserve_host_port="5081"
 openobserve_url="http://127.0.0.1:${openobserve_host_port}"
+alloy_module="${repo_root}/deploy/otel/alloy"
 # First three octets of the smoke stack's private /24. Override if it collides
 # with another Docker network on this host.
 subnet_prefix="${OPENOBSERVE_SMOKE_SUBNET_PREFIX:-172.28.231}"
@@ -151,6 +153,20 @@ assert_isolated_network() {
 
 assert_isolated_network
 
+payload_summary="$(
+  cd "${alloy_module}"
+  GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go run ./cmd/otel-acceptance \
+    --output "${protobuf_payload}"
+)"
+trace_id="$(sed -n 's/^trace_id=//p' <<<"${payload_summary}")"
+span_id="$(sed -n 's/^span_id=//p' <<<"${payload_summary}")"
+if [[ ! "${trace_id}" =~ ^[0-9a-f]{32}$ || ! "${span_id}" =~ ^[0-9a-f]{16}$ ]]; then
+  echo "Synthetic Protobuf generator returned invalid identifiers; no request sent." >&2
+  exit 1
+fi
+chmod 600 "${protobuf_payload}"
+echo "Prepared synthetic Protobuf trace ${trace_id} (payload withheld)"
+
 # Phase 1: start only OpenObserve so we can provision an ingestion token before
 # the Alloy collector starts.
 cleanup_owned=1
@@ -184,8 +200,16 @@ services:
       OTEL_OPENOBSERVE_AUTHORIZATION: ${openobserve_auth}
       OTEL_OPENOBSERVE_ROOT_EMAIL: ${smoke_root_email}
       OTEL_OPENOBSERVE_ROOT_PASSWORD: ${smoke_root_password}
+      OTEL_SMOKE_PROTOBUF_FILE: /tmp/synthetic-acceptance.pb
+      OTEL_SMOKE_TRACE_ID: ${trace_id}
+      OTEL_SMOKE_SPAN_ID: ${span_id}
+      OTEL_SMOKE_PROMETHEUS_URL: http://prometheus:9090
+      OTEL_SMOKE_LOKI_URL: http://loki:3100
+      OTEL_SMOKE_TEMPO_URL: http://tempo:3200
       OTEL_OPENOBSERVE_STARTUP_SETTLE_SECONDS: "0"
       OTEL_OPENOBSERVE_FLUSH_WAIT_SECONDS: "30"
+    volumes:
+      - ${protobuf_payload}:/tmp/synthetic-acceptance.pb:ro
     networks:
       otel:
         ipv4_address: ${subnet_prefix}.20

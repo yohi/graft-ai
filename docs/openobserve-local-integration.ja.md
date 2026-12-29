@@ -11,27 +11,84 @@ Grafana、Analytics PostgreSQL、Metabase はそのまま維持します。
 
 ## 前提
 
-- Docker（Compose v2.24.4 以降）、`make`、`curl`、`jq`、`openssl`。
+- Docker（Compose v2.24.4 以降）、`make`、`curl`、`jq`、`openssl`、Go 1.26.6。
+  Go は合成 Protobuf fixture の生成に使い、外部接続は行いません。
 - 既存スタックの Secret が `deploy/otel/secrets/` にあること
   （`otel_ingest_token`、`otel_hmac_key`、`grafana_admin_password`）。
   [Free Tier AI Gateway + OTel](free-tier-ai-gateway-otel.md) を参照してください。
 - すべてのコマンドはリポジトリのルートで実行します。
 
-## 初回起動
+## 通常運用
 
 ```bash
-make openobserve-up      # Root ログインがなければ生成し、OpenObserve を起動
-make openobserve-enable  # Alloy 用 token がなければ作成し、配送を有効化
+make observability-setup
+make observability-up
+make observability-smoke
+make observability-status
 ```
 
-`openobserve-up` は、`graft-ai-otel` ネットワークがなければ作成します。
-`openobserve-enable` は、未起動の Tempo、Loki、Prometheus を起動し（稼働中の
-ものは再作成しません）、Alloy を現在のソースからビルドして再作成します。
+`observability-setup` は OpenObserve を起動し、既存の Root と Alloy の
+Credential を再利用します。存在しない場合だけ生成します。
+`observability-up` は未起動の Tempo、Loki、Prometheus を起動し（稼働中の
+Backend は再作成しません）、必須の OpenObserve 配送 overlay を指定して Alloy
+を再作成します。配送の有効化中は受信が一時停止し、Queue 内のデータが失われる
+可能性があります。
+既存 Alloy Credential が拒否された場合や形式が不正な場合は保持したまま停止し、
+自動で交換・ローテーションしません。
 
 UI は `http://127.0.0.1:5080` です。ログイン情報は
 `deploy/otel/secrets/openobserve.env` にあります。
 
-どちらのコマンドも繰り返し実行できます。認証情報は出力しません。
+OpenObserve 配送を無効にして OpenObserve コンテナだけを停止する場合は、
+次を実行します。他の Backend と Volume は変更しません。
+
+```bash
+make observability-down
+```
+
+既存の `openobserve-*` と `otel-*` target も引き続き利用できます。通常運用で
+これらを個別に実行する必要はありません。
+
+### 外部 Access smoke
+
+通常の `observability-smoke` は隔離したローカル Compose project を使います。
+Cloudflare や実運用 stack へは接続しません。Access／Tunnel endpoint を明示し、
+合成 OTLP/HTTP Protobuf Trace を1件だけ送るには、専用 target を使います。
+
+```bash
+export OTEL_SMOKE_EXTERNAL_URL='https://<your-otel-host>/v1/traces'
+make observability-smoke-external
+```
+
+Access Client ID、Access Client Secret、受信 Bearer token は画面に表示せず対話入力
+します。応答 header と本文は表示しません。HTTP 2xx は受信確認のみです。Backend
+配送や Canary 非保存の確認ではありません。ローカル smoke は OpenObserve の
+Traces／Logs／Metrics、Tempo、Loki、Prometheus への配送を確認します。外部 smoke
+後の実運用 Backend 確認は、対応する Trace を実 Backend で確認するまで未検証です。
+
+Setup では一意な Trace ID／Span ID、Input 23 token、Output 11 token、Total 34
+token、183 ms の合成 span と、合成 Prompt／Completion Canary を生成します。
+ローカル smoke は対象データを確認し、Canary が存在しない場合にだけ Backend を
+PASS とします。確認不能や反映待ちの終了は SKIP または UNVERIFIED とし、成功扱い
+しません。
+
+### 更新
+
+```bash
+git pull --ff-only
+make observability-up
+make observability-smoke
+```
+
+### Cloudflare 初回設定 checklist
+
+- 既存 Tunnel を再利用し、接続先が Alloy の受信 endpoint であることを確認します。
+- UI hostname を既存 Access application で保護します。
+- 受信 hostname に OTel Service Auth を設定します。
+- 2つの DNS hostname が想定した Tunnel へ到達することを確認します。
+- Gateway Exporter の encoding に Protobuf を選びます。
+- Exporter に Access Service Token header と、受信側の `Authorization: Bearer ...`
+  header を設定します。
 
 | `deploy/otel/secrets/` のファイル | 内容                                          | 利用元                    |
 | --------------------------------- | --------------------------------------------- | ------------------------- |
@@ -60,7 +117,7 @@ Root のメールアドレスを指定する場合は、初回の `openobserve-u
 配送の定義は `deploy/otel/docker-compose.openobserve-delivery.yml` にあります。
 **`docker compose -f deploy/otel/docker-compose.yml up -d` を単独で実行すると、
 この定義なしで Alloy が再作成され**、配送が気付かないうちに無効になります。
-その後に `make openobserve-enable` を実行してください。
+代わりに `make observability-up` または `make openobserve-enable` を使ってください。
 
 有効化と無効化は Alloy を再作成します。受信が短時間停止し、Alloy の
 キューに残っていたデータは、どの配送先の分も失われる可能性があります。
@@ -106,6 +163,16 @@ Response modelとして補完しません。不明な値は生成せず、OpenOb
 | `OPENOBSERVE_CPU_LIMIT` / `OPENOBSERVE_MEMORY_LIMIT` | `1.0` / `2G`                                    |
 | `OPENOBSERVE_TOKEN_NAME`                             | `graft-ai-alloy`                                |
 | `OTEL_COMPOSE_FLAGS`                                 | 空。下記の override などの追加 Compose ファイル |
+| `OTEL_EXPECTED_LAN_ADDRESS`                          | 未設定。公開する場合に Alloy の bind address と照合 |
+| `OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS`                | 未設定。Tunnel profile 外の override address を照合 |
+
+Setup と Status は Alloy の Trusted Proxy が cloudflared の設定 address を含むか
+確認します。運用 override で cloudflared の IP を変更する場合は、
+`OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS` にその address を指定してください。未指定時は
+override の照合結果が UNVERIFIED です。基本 Compose の contract は `otel-validate`
+でも確認します。運用 override で Alloy の host port を公開する場合は、
+`OTEL_EXPECTED_LAN_ADDRESS` に意図した bind address を指定してください。未指定時の
+address 照合結果は UNVERIFIED です。個人環境の address は固定値にしません。
 
 ### サブネットの競合
 
@@ -134,7 +201,7 @@ networks:
         - subnet: 192.168.250.0/24
 ```
 
-**すべての** `make openobserve-*` コマンドに
+Compose を使うすべての `make observability-*` と `make openobserve-*` target に
 `OTEL_COMPOSE_FLAGS="-f my-subnet.yml"` を指定してください。
 
 ## Dashboard

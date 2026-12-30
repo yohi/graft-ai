@@ -153,6 +153,19 @@ assert_isolated_network() {
 
 assert_isolated_network
 
+# Phase 1: start only OpenObserve so we can provision an ingestion token before
+# the Alloy collector starts.
+cleanup_owned=1
+docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" \
+  --project-name "$project_name" \
+  --profile openobserve \
+  up -d openobserve
+
+wait_for_openobserve
+provision_ingestion_token
+
+# Generate the fixture after Phase 1 so its span timestamp remains inside the
+# backend search window when Phase 2 starts.
 payload_summary="$(
   cd "${alloy_module}"
   GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go run ./cmd/otel-acceptance \
@@ -166,17 +179,6 @@ if [[ ! "${trace_id}" =~ ^[0-9a-f]{32}$ || ! "${span_id}" =~ ^[0-9a-f]{16}$ ]]; 
 fi
 chmod 600 "${protobuf_payload}"
 echo "Prepared synthetic Protobuf trace ${trace_id} (payload withheld)"
-
-# Phase 1: start only OpenObserve so we can provision an ingestion token before
-# the Alloy collector starts.
-cleanup_owned=1
-docker compose -f "$compose_file" -f "$oo_compose_file" -f "$static_override_file" \
-  --project-name "$project_name" \
-  --profile openobserve \
-  up -d openobserve
-
-wait_for_openobserve
-provision_ingestion_token
 
 # Phase 2: run the full stack with Alloy and the smoke script using the freshly
 # provisioned ingestion token.

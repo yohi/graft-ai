@@ -24,10 +24,17 @@ const model =
   (process.env.OTEL_SMOKE_TRACE_ID
     ? `graft-acceptance-model-${traceIdHex.slice(0, 8)}`
     : "smoke-response-model");
-const metricModel = process.env.OTEL_SMOKE_TRACE_ID ? model : "smoke-model";
-const provider = process.env.OTEL_SMOKE_TRACE_ID
-  ? "graft-acceptance-provider"
-  : "smoke-provider";
+const usesAcceptanceTrace = Boolean(process.env.OTEL_SMOKE_TRACE_ID);
+const metricModel = usesAcceptanceTrace ? model : "smoke-model";
+const backendLabels = {
+  gateway: usesAcceptanceTrace ? "graft-acceptance" : "smoke",
+  env: usesAcceptanceTrace ? "synthetic-acceptance" : "smoke",
+  model: metricModel,
+  provider: usesAcceptanceTrace
+    ? "graft-acceptance-provider"
+    : "smoke-provider",
+};
+const provider = backendLabels.provider;
 const promptCanary = process.env.OTEL_SMOKE_TRACE_ID
   ? `GRAFT_PROMPT_CANARY_${traceIdHex}`
   : "sk-live-smoke";
@@ -326,12 +333,17 @@ async function runSmokeTest() {
     if (backend === "tempo") {
       queryUrl = `${url}/api/traces/${traceIdHex}`;
       description = "Tempo synthetic trace";
+      const traceIdBase64 = Buffer.from(traceIdHex, "hex").toString("base64");
       validate = (json) =>
-        requireCanarySafeSearchResponse(json, (value) =>
-          JSON.stringify(value).toLowerCase().includes(traceIdHex),
-        );
+        requireCanarySafeSearchResponse(json, (value) => {
+          const serialized = JSON.stringify(value);
+          return (
+            serialized.toLowerCase().includes(traceIdHex) ||
+            serialized.includes(traceIdBase64)
+          );
+        });
     } else if (backend === "loki") {
-      const selector = `{gateway="graft-acceptance",env="synthetic-acceptance",model="${model}",status_code="200"}`;
+      const selector = `{gateway="${backendLabels.gateway}",env="${backendLabels.env}",model="${backendLabels.model}",status_code="200"}`;
       queryUrl = `${url}/loki/api/v1/query_range?query=${encodeURIComponent(selector)}`;
       description = "Loki synthetic log";
       validate = (json) =>
@@ -339,12 +351,12 @@ async function runSmokeTest() {
           matchesSyntheticLokiTrace(value, { traceId: traceIdHex }),
         );
     } else {
-      const selector = `ai_gateway_requests_total{gateway="graft-acceptance",env="synthetic-acceptance",model="${model}",provider="graft-acceptance-provider",status_code="200"}`;
+      const selector = `ai_gateway_requests_total{gateway="${backendLabels.gateway}",env="${backendLabels.env}",model="${backendLabels.model}",provider="${backendLabels.provider}",status_code="200"}`;
       queryUrl = `${url}/api/v1/query?query=${encodeURIComponent(selector)}`;
       description = "Prometheus synthetic metric";
       validate = (json) =>
         requireCanarySafeSearchResponse(json, (value) =>
-          matchesRecentSyntheticMetric(value, { model }),
+          matchesRecentSyntheticMetric(value, backendLabels),
         );
     }
     try {

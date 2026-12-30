@@ -10,6 +10,9 @@ Analytics PostgreSQL and Metabase stay in place.
 
 - Docker with Compose v2.24.4 or later, plus `make`, `curl`, `jq`, `openssl` and
   Go 1.26.6 (used offline to generate the synthetic Protobuf fixture).
+- Before the first fixture generation, download Go modules once from
+  `deploy/otel/alloy` with `go mod download`. Fixture generation then uses
+  `GOPROXY=off` and works from the local module cache.
 - The existing stack's secrets under `deploy/otel/secrets/`
   (`otel_ingest_token`, `otel_hmac_key`, `grafana_admin_password`). See
   [Free Tier AI Gateway + OTel](free-tier-ai-gateway-otel.md).

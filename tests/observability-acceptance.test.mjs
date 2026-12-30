@@ -194,6 +194,37 @@ test("Prometheus requires a recent matching sample and does not accept old or ca
   );
 });
 
+test("Prometheus accepts fixture-specific expected labels", () => {
+  const now = 1_700_000_000_000;
+  const response = {
+    data: {
+      result: [
+        {
+          metric: {
+            __name__: "ai_gateway_requests_total",
+            model: "smoke-model",
+            provider: "smoke-provider",
+            gateway: "smoke",
+            env: "smoke",
+            status_code: "200",
+          },
+          value: [now / 1000, "1"],
+        },
+      ],
+    },
+  };
+  assert.equal(
+    matchesRecentSyntheticMetric(response, {
+      model: "smoke-model",
+      provider: "smoke-provider",
+      gateway: "smoke",
+      env: "smoke",
+      now,
+    }),
+    true,
+  );
+});
+
 test("Compose validation matches the trusted proxy address and reports a private bind explicitly", () => {
   const config = {
     services: {
@@ -218,6 +249,38 @@ test("Compose validation matches the trusted proxy address and reports a private
     "trusted-proxy=PASS",
     "alloy-listener=PASS (192.168.1.103:4318)",
   ]);
+});
+
+test("Compose validation accepts TCP or an omitted protocol and rejects UDP", () => {
+  const config = {
+    services: {
+      alloy: {
+        environment: { OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.10/32" },
+        ports: [{ host_ip: "192.168.1.103", published: "4318", target: 4318 }],
+      },
+      cloudflared: { networks: { otel: { ipv4_address: "192.168.1.10" } } },
+    },
+  };
+  assert.deepEqual(
+    verifyOpenObserveCompose(config, { expectedLanAddress: "192.168.1.103" }),
+    ["trusted-proxy=PASS", "alloy-listener=PASS (192.168.1.103:4318)"],
+  );
+  assert.throws(
+    () =>
+      verifyOpenObserveCompose(
+        {
+          services: {
+            ...config.services,
+            alloy: {
+              ...config.services.alloy,
+              ports: [{ ...config.services.alloy.ports[0], protocol: "udp" }],
+            },
+          },
+        },
+        { expectedLanAddress: "192.168.1.103" },
+      ),
+    /publish OTLP\/HTTP port 4318 only/i,
+  );
 });
 
 test("Compose validation rejects wildcard binds and mismatched trusted proxy addresses", () => {

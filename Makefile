@@ -14,7 +14,7 @@ METABASE_SOURCE_SECRET_DIR ?=
 # Optional local Compose flags (e.g. `-f my-subnet.yml`) applied after the tracked files.
 OTEL_COMPOSE_FLAGS ?=
 OTEL_COMPOSE = docker compose -f deploy/otel/docker-compose.yml $(OTEL_COMPOSE_FLAGS)
-OPENOBSERVE_COMPOSE = docker compose -f deploy/otel/docker-compose.yml -f deploy/otel/docker-compose.openobserve.yml $(OTEL_COMPOSE_FLAGS) --project-name graft-ai-otel --profile openobserve
+OPENOBSERVE_COMPOSE = docker compose -f deploy/otel/docker-compose.yml -f deploy/otel/docker-compose.openobserve.yml $(OTEL_COMPOSE_FLAGS) --profile openobserve
 OPENOBSERVE_DELIVERY_COMPOSE = $(OPENOBSERVE_COMPOSE) -f deploy/otel/docker-compose.openobserve-delivery.yml
 OPENOBSERVE_COMPOSE_VALIDATE = $(OPENOBSERVE_COMPOSE) config --format json | OTEL_EXPECTED_LAN_ADDRESS="$(OTEL_EXPECTED_LAN_ADDRESS)" OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS="$(OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS)" node deploy/otel/scripts/verify-openobserve-compose.mjs
 

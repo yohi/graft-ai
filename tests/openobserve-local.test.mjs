@@ -528,6 +528,36 @@ test("OpenObserve smoke reports a secondary canary leak without mislabeling Open
   assert.ok(!output.includes(promptCanary), "canary value must stay hidden");
 });
 
+test("OpenObserve smoke accepts a Base64-encoded Tempo trace ID", async (t) => {
+  const traceId = "0123456789abcdef0123456789abcdef";
+  const { exitCode, output } = await runSmokeWithTempoResponse(t, {
+    status: 200,
+    body: { traceId: Buffer.from(traceId, "hex").toString("base64") },
+  });
+
+  assert.equal(exitCode, 0, output);
+  assert.match(output, /Backend tempo=PASS/);
+});
+
+test("OpenObserve smoke does not case-fold a Base64 Tempo trace ID", async (t) => {
+  const traceId = "0123456789abcdef0123456789abcdef";
+  const traceIdBase64 = Buffer.from(traceId, "hex").toString("base64");
+  const wrongCase = [...traceIdBase64]
+    .map((character) =>
+      character === character.toUpperCase()
+        ? character.toLowerCase()
+        : character.toUpperCase(),
+    )
+    .join("");
+  const { exitCode, output } = await runSmokeWithTempoResponse(t, {
+    status: 200,
+    body: { traceId: wrongCase },
+  });
+
+  assert.notEqual(exitCode, 0);
+  assert.match(output, /Backend tempo=UNVERIFIED/);
+});
+
 test("OpenObserve smoke keeps ordinary secondary failures attributed to their backend", async (t) => {
   const { exitCode, output } = await runSmokeWithTempoResponse(t, {
     status: 404,
@@ -1034,7 +1064,7 @@ test("observability up preserves user Compose overrides before the mandatory del
         deliveryLine.indexOf("docker-compose.openobserve-delivery.yml"),
     deliveryLine,
   );
-  assert.match(deliveryLine, /--project-name graft-ai-otel/);
+  assert.doesNotMatch(deliveryLine, /--project-name/);
   assert.match(deliveryLine, /--profile openobserve/);
 });
 
@@ -1063,6 +1093,23 @@ test("isolated OpenObserve smoke sends a generated Protobuf payload with bounded
     smoke,
     /async function runSmokeTest\(\) \{\s*const payload = protobufFile/,
   );
+  assert.ok(
+    composeSmoke.indexOf("provision_ingestion_token\n") <
+      composeSmoke.indexOf('payload_summary="$(\n') &&
+      composeSmoke.indexOf('payload_summary="$(\n') <
+        composeSmoke.indexOf("# Phase 2:"),
+    "fixture generation must happen after token provisioning and before Phase 2",
+  );
+  assert.match(smoke, /metricModel/);
+  assert.match(
+    smoke,
+    /gateway: usesAcceptanceTrace \? "graft-acceptance" : "smoke",\s+env: usesAcceptanceTrace \? "synthetic-acceptance" : "smoke",\s+model: metricModel/,
+  );
+  assert.match(smoke, /provider: usesAcceptanceTrace/);
+  assert.match(smoke, /"smoke-provider"/);
+  assert.match(smoke, /"graft-acceptance-provider"/);
+  assert.match(smoke, /"smoke-response-model"/);
+  assert.match(smoke, /matchesRecentSyntheticMetric\(value, backendLabels\)/);
 });
 
 test("external smoke is an explicit opt-in and keeps credentials out of argv and output", () => {

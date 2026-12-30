@@ -60,7 +60,11 @@ export function verifyOpenObserveCompose(
   if (!hostAddress || hostAddress === "0.0.0.0" || hostAddress === "::") {
     throw new Error("Alloy listener must not bind to a wildcard host address");
   }
-  if (Number(port.target) !== 4318 || Number(port.published) !== 4318) {
+  if (
+    Number(port.target) !== 4318 ||
+    Number(port.published) !== 4318 ||
+    (port.protocol ?? "tcp") !== "tcp"
+  ) {
     throw new Error("Alloy listener must publish OTLP/HTTP port 4318 only");
   }
   if (expectedLanAddress && hostAddress !== expectedLanAddress) {
@@ -86,6 +90,9 @@ function main() {
   for (const result of results) process.stdout.write(`${result}\n`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   main();
 }

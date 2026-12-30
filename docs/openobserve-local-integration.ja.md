@@ -13,6 +13,9 @@ Grafana、Analytics PostgreSQL、Metabase はそのまま維持します。
 
 - Docker（Compose v2.24.4 以降）、`make`、`curl`、`jq`、`openssl`、Go 1.26.6。
   Go は合成 Protobuf fixture の生成に使い、外部接続は行いません。
+- 初回の fixture 生成前に `deploy/otel/alloy` で一度 `go mod download` を
+  実行して Go module cache を準備します。その後の生成は `GOPROXY=off` で
+  完了できます。
 - 既存スタックの Secret が `deploy/otel/secrets/` にあること
   （`otel_ingest_token`、`otel_hmac_key`、`grafana_admin_password`）。
   [Free Tier AI Gateway + OTel](free-tier-ai-gateway-otel.md) を参照してください。

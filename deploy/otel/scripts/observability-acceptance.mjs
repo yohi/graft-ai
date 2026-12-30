@@ -45,7 +45,13 @@ export function matchesSyntheticLokiTrace(response, { traceId }) {
 
 export function matchesRecentSyntheticMetric(
   response,
-  { model, now = Date.now() },
+  {
+    model,
+    provider = "graft-acceptance-provider",
+    gateway = "graft-acceptance",
+    env = "synthetic-acceptance",
+    now = Date.now(),
+  },
 ) {
   const earliest = now / 1000 - 600;
   return (
@@ -55,9 +61,9 @@ export function matchesRecentSyntheticMetric(
       return (
         metric?.__name__ === "ai_gateway_requests_total" &&
         metric.model === model &&
-        metric.provider === "graft-acceptance-provider" &&
-        metric.gateway === "graft-acceptance" &&
-        metric.env === "synthetic-acceptance" &&
+        metric.provider === provider &&
+        metric.gateway === gateway &&
+        metric.env === env &&
         metric.status_code === "200" &&
         timestamp >= earliest &&
         Number(sample?.value?.[1]) > 0

@@ -246,7 +246,8 @@ and do not follow redirects. This constrains these requests only; it is not a
 process-wide or container-wide egress-isolation guarantee.
 
 OpenObserve also creates an enabled token named `default`, which graft-ai does
-not use. Disable it the same way if nothing else needs it.
+not use. If no other consumer needs it, open **IAM → Ingestion Tokens**, select
+`default`, choose **Disable**, and verify that its status is disabled.
 
 ### Replacing an ingestion token safely
 
@@ -287,10 +288,12 @@ exchange.
 
 After the exchange, verify delivery in the operational backend. The external
 smoke's HTTP 2xx reports ingress receipt only; it is not delivery confirmation.
-Disable the old token only after the Owner confirms backend delivery. If that
-confirmation is unavailable or incomplete, **HOLD**: keep the old token enabled
-and preserve both credential files and the volume. Do not infer that the
-replacement works from a local isolated smoke.
+Only after the Owner confirms backend delivery, open **IAM → Ingestion Tokens**,
+select the old token by name, choose **Disable**, and verify that its status is
+disabled. `make openobserve-disable` stops delivery; it does not disable an
+ingestion token. If backend confirmation is unavailable or incomplete,
+**HOLD**: keep the old token enabled and preserve both credential files and the
+volume. Do not infer that the replacement works from a local isolated smoke.
 
 ## Volumes and data
 

@@ -35,6 +35,95 @@ function tempSecrets(t) {
   return dir;
 }
 
+async function runSmokeWithTempoResponse(t, tempoResponse) {
+  const dir = tempSecrets(t);
+  const traceId = "0123456789abcdef0123456789abcdef";
+  const spanId = "0123456789abcdef";
+  const model = `graft-acceptance-model-${traceId.slice(0, 8)}`;
+  const preload = join(dir, "fetch-mock.mjs");
+  writeFileSync(
+    preload,
+    `
+globalThis.setTimeout = (callback, _delay, ...args) => {
+  queueMicrotask(() => callback(...args));
+  return 0;
+};
+globalThis.fetch = async (input) => {
+  const url = String(input);
+  if (url.endsWith("/healthz")) {
+    return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+  }
+  if (url.includes("/v1/traces")) {
+    return new Response(JSON.stringify({ reason: "accepted" }), { status: 200 });
+  }
+  if (url.includes("?type=traces")) {
+    return new Response(JSON.stringify({ hits: [
+      { trace_id: ${JSON.stringify(traceId)}, gen_ai_response_model: ${JSON.stringify(model)} },
+    ] }), { status: 200 });
+  }
+  if (url.includes("?type=logs")) {
+    return new Response(JSON.stringify({ hits: [
+      { message: ${JSON.stringify(`trace_id=${traceId} "payload_dropped":true`)} },
+    ] }), { status: 200 });
+  }
+  if (url.includes("?type=metrics")) {
+    return new Response(JSON.stringify({ hits: [
+      {
+        __name__: "ai_gateway_requests_total",
+        model: ${JSON.stringify(model)},
+        provider: "graft-acceptance-provider",
+        status_code: "200",
+        value: 1,
+      },
+    ] }), { status: 200 });
+  }
+  if (url.startsWith("https://tempo.synthetic.invalid/")) {
+    return new Response(
+      JSON.stringify(${JSON.stringify(tempoResponse.body)}),
+      { status: ${tempoResponse.status} },
+    );
+  }
+  throw new Error("unexpected synthetic test URL");
+};
+`,
+  );
+
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      preload,
+      join(root, "deploy/otel/scripts/openobserve-smoke.mjs"),
+    ],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        OTEL_SMOKE_URL: "https://synthetic.invalid/v1/traces",
+        OTEL_SMOKE_TOKEN: "synthetic-ingest",
+        OTEL_OPENOBSERVE_URL: "https://openobserve.synthetic.invalid",
+        OTEL_OPENOBSERVE_AUTHORIZATION: "Basic c3ludGhldGlj",
+        OTEL_OPENOBSERVE_ROOT_EMAIL: "root@synthetic.invalid",
+        OTEL_OPENOBSERVE_ROOT_PASSWORD: "synthetic-root-password",
+        OTEL_SMOKE_TRACE_ID: traceId,
+        OTEL_SMOKE_SPAN_ID: spanId,
+        OTEL_SMOKE_TEMPO_URL: "https://tempo.synthetic.invalid",
+        OTEL_OPENOBSERVE_STARTUP_SETTLE_SECONDS: "0",
+        OTEL_OPENOBSERVE_FLUSH_WAIT_SECONDS: "0",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (output += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (output += chunk));
+  const exitCode = await new Promise((resolveCode, reject) => {
+    child.once("error", reject);
+    child.once("close", resolveCode);
+  });
+  return { exitCode, output };
+}
+
 async function fakeOpenObserve(t, tokens = [], options = {}) {
   const state = { tokens, creates: 0 };
   const server = createServer((request, response) => {
@@ -418,10 +507,36 @@ test("OpenObserve smoke fails immediately when any search response contains a ca
     source,
     /error instanceof SyntheticCanaryLeakError\) throw error/,
   );
-  assert.match(
-    source,
-    /error instanceof SyntheticCanaryLeakError[\s\S]*?Backend openobserve=/,
-  );
+});
+
+test("OpenObserve smoke reports a secondary canary leak without mislabeling OpenObserve", async (t) => {
+  const promptCanary = "GRAFT_PROMPT_CANARY_0123456789abcdef0123456789abcdef";
+  const { exitCode, output } = await runSmokeWithTempoResponse(t, {
+    status: 200,
+    body: {
+      traceId: "0123456789abcdef0123456789abcdef",
+      prompt: promptCanary,
+    },
+  });
+
+  assert.notEqual(exitCode, 0);
+  assert.match(output, /Backend openobserve-traces=PASS/);
+  assert.match(output, /Backend openobserve-logs=PASS/);
+  assert.match(output, /Backend openobserve-metrics=PASS/);
+  assert.match(output, /Backend tempo=FAIL \(canary leak detected\)/);
+  assert.doesNotMatch(output, /Backend openobserve=(?:FAIL|UNVERIFIED)/);
+  assert.ok(!output.includes(promptCanary), "canary value must stay hidden");
+});
+
+test("OpenObserve smoke keeps ordinary secondary failures attributed to their backend", async (t) => {
+  const { exitCode, output } = await runSmokeWithTempoResponse(t, {
+    status: 404,
+    body: { status: "not found" },
+  });
+
+  assert.notEqual(exitCode, 0);
+  assert.match(output, /Backend tempo=FAIL \(matching data not confirmed\)/);
+  assert.doesNotMatch(output, /Backend openobserve=(?:FAIL|UNVERIFIED)/);
 });
 
 test("OpenObserve smoke does not retry a canary-bearing trace response into a PASS", async (t) => {
@@ -712,6 +827,14 @@ test("OpenObserve token guide preserves credentials until replacement delivery i
     assert.match(source, /Owner|Owner/);
     assert.match(source, /delivery|配送/);
     assert.match(source, /pre-?validat|事前検証|事前確認/i);
+    assert.match(source, /IAM\s*→\s*Ingestion Tokens/);
+    assert.match(source, /default/);
+    assert.match(source, /Disable|無効化/);
+    assert.match(source, /make openobserve-disable/);
+    assert.match(
+      source,
+      /stops delivery; it does not disable|配送を停止するだけで、ingestion token 自体は無効化しません/,
+    );
     assert.doesNotMatch(source, /curl -fsS -u .*PATCH/);
     assert.doesNotMatch(
       source,

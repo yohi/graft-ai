@@ -353,7 +353,12 @@ async function runSmokeTest() {
         `${backend}=PASS (matching synthetic data; canaries absent from this search response)`,
       );
     } catch (error) {
-      if (error instanceof SyntheticCanaryLeakError) throw error;
+      if (error instanceof SyntheticCanaryLeakError) {
+        results.push(`${backend}=FAIL (canary leak detected)`);
+        for (const result of results) console.log(`Backend ${result}`);
+        error.secondaryBackend = backend;
+        throw error;
+      }
       const result = /http_4\d\d/.test(error.message) ? "FAIL" : "UNVERIFIED";
       results.push(`${backend}=${result} (matching data not confirmed)`);
       unverifiedBackend = true;
@@ -361,9 +366,11 @@ async function runSmokeTest() {
   }
   for (const result of results) console.log(`Backend ${result}`);
   if (unverifiedBackend) {
-    throw new Error(
+    const error = new Error(
       "One or more configured backends could not verify the synthetic data",
     );
+    error.secondaryBackend = true;
+    throw error;
   }
 
   console.log("OpenObserve smoke test passed");
@@ -375,9 +382,11 @@ runSmokeTest().catch((error) => {
     /http_4\d\d/.test(error.message)
       ? "FAIL"
       : "UNVERIFIED";
-  console.error(
-    `Backend openobserve=${result} (delivery or canary check incomplete)`,
-  );
+  if (!error.secondaryBackend) {
+    console.error(
+      `Backend openobserve=${result} (delivery or canary check incomplete)`,
+    );
+  }
   console.error("OpenObserve smoke test failed:", error);
   process.exit(1);
 });

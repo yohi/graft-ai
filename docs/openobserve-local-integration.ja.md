@@ -240,7 +240,8 @@ redirectも追従しません。これは対象requestだけの制約であり�
 全体のegress隔離を保証するものではありません。
 
 OpenObserve は `default` という有効な token も自動作成します。graft-ai は
-使わないため、他で不要なら同じ手順で無効化してください。
+使わないため、他で不要なら **IAM → Ingestion Tokens** を開き、`default` を選んで
+**Disable** を押し、状態が無効になったことを確認してください。
 
 ### Ingestion Token の安全な交換
 
@@ -277,8 +278,10 @@ chmod 600 "${stage_dir}/openobserve-alloy.env.previous"
 保持してください。
 
 交換後は実運用 Backend で配送を確認します。外部 smoke の HTTP 2xx は ingress 受信の確認のみで、
-配送確認ではありません。Owner が Backend 配送を確認した後に限り、旧 token を無効化します。
-確認できない、または不完全な場合は **HOLD** とし、旧 token を有効なままにして両方の
+配送確認ではありません。Owner が Backend 配送を確認した後に限り、**IAM → Ingestion Tokens**
+を開き、旧 token を名前で選んで **Disable** を押し、状態が無効になったことを確認してください。
+`make openobserve-disable` は配送を停止するだけで、ingestion token 自体は無効化しません。
+配送を確認できない、または不完全な場合は **HOLD** とし、旧 token を有効なままにして両方の
 Credential ファイルと Volume を保全してください。隔離したローカル smoke の結果を実運用配送の
 確認として扱わないでください。
 

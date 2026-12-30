@@ -8,34 +8,96 @@ Analytics PostgreSQL and Metabase stay in place.
 
 ## Prerequisites
 
-- Docker with Compose v2.24.4 or later, plus `make`, `curl`, `jq` and `openssl`.
+- Docker with Compose v2.24.4 or later, plus `make`, `curl`, `jq`, `openssl` and
+  Go 1.26.6 (used offline to generate the synthetic Protobuf fixture).
+- Before the first fixture generation, download Go modules once from
+  `deploy/otel/alloy` with `go mod download`. Fixture generation then uses
+  `GOPROXY=off` and works from the local module cache.
 - The existing stack's secrets under `deploy/otel/secrets/`
   (`otel_ingest_token`, `otel_hmac_key`, `grafana_admin_password`). See
   [Free Tier AI Gateway + OTel](free-tier-ai-gateway-otel.md).
 - Run all commands from the repository root.
 
-## First start
+## Routine operations
 
 ```bash
-make openobserve-up      # creates the root login if missing, starts OpenObserve
-make openobserve-enable  # creates Alloy's token if missing, enables delivery
+make observability-setup
+make observability-up
+make observability-smoke
+make observability-status
 ```
 
-`openobserve-up` creates the `graft-ai-otel` network when it does not exist.
-`openobserve-enable` starts Tempo, Loki and Prometheus if they are not running
-(without recreating running ones), rebuilds Alloy from the current source and
-recreates it.
+`observability-setup` starts OpenObserve and reuses existing root and Alloy
+credentials, creating only missing credentials. `observability-up` starts
+missing Tempo, Loki and Prometheus without recreating running backends, then
+recreates Alloy with the required OpenObserve delivery overlay. Delivery
+enablement briefly interrupts ingestion and can lose queued data.
+An existing rejected or malformed Alloy credential is preserved and causes setup
+to stop; the command does not rotate or replace it.
 
 The UI is at `http://127.0.0.1:5080`. The login is in
 `deploy/otel/secrets/openobserve.env`.
 
-Both commands are safe to repeat. Neither prints a credential.
+To stop OpenObserve delivery and the OpenObserve container without touching
+other backends or volumes, run:
+
+```bash
+make observability-down
+```
+
+The legacy `openobserve-*` and `otel-*` targets remain available. Normal
+operation does not require them.
+
+### External Access smoke
+
+The normal `observability-smoke` runs an isolated local Compose project. It does
+not contact Cloudflare or the operational stack. To send one synthetic
+OTLP/HTTP Protobuf trace through an explicitly configured Access/Tunnel
+endpoint, set the endpoint and run the separate interactive target:
+
+```bash
+export OTEL_SMOKE_EXTERNAL_URL='https://<your-otel-host>/v1/traces'
+make observability-smoke-external
+```
+
+It prompts without echo for the Access Client ID, Access Client Secret, and
+receiver bearer token. It suppresses response headers and body. HTTP 2xx means
+ingress receipt only; it does not verify backend delivery or canary
+non-persistence. The local smoke verifies delivery to OpenObserve Traces/Logs/Metrics,
+Tempo, Loki and Prometheus. External backend verification remains unverified
+until the matching trace is inspected in the operational backends.
+
+For setup, both local and external smoke use a generated unique trace/span ID,
+23 input tokens, 11 output tokens, 34 total tokens, a 183 ms duration, and
+unique synthetic Prompt/Completion canaries. The local smoke reports a backend
+as PASS only after matching data is found and both canaries are absent from the
+returned search response. This is not a guarantee that every record or backend
+was searched; unavailable or inconclusive backends are reported as SKIP or
+UNVERIFIED, not as success.
+
+### Update
+
+```bash
+git pull --ff-only
+make observability-up
+make observability-smoke
+```
+
+### Cloudflare first-time checklist
+
+- Reuse the existing Tunnel and verify its service points to the Alloy receiver.
+- Protect the UI hostname with the existing Access application.
+- Configure OTel Service Auth for the receiver hostname.
+- Verify both DNS hostnames route through the expected Tunnel.
+- Select Protobuf in the Gateway Exporter.
+- Add the required Access service-token headers and receiver `Authorization:
+  Bearer ...` header to the exporter.
 
 | File in `deploy/otel/secrets/`   | Content                                        | Used by            |
 | -------------------------------- | ---------------------------------------------- | ------------------ |
 | `openobserve.env`                | Root login (generated once, never overwritten) | OpenObserve, setup |
 | `openobserve-alloy.env`          | Alloy's `Authorization` header only            | Alloy              |
-| `openobserve-alloy.env.previous` | The header that was last replaced              | Nothing            |
+| `openobserve-alloy.env.previous` | Previously active header, retained for recovery | Nothing            |
 
 To choose the root e-mail, set `OPENOBSERVE_ROOT_EMAIL` before the first
 `openobserve-up`.
@@ -58,8 +120,8 @@ OpenObserve data.
 
 Delivery is defined in `deploy/otel/docker-compose.openobserve-delivery.yml`.
 **Running `docker compose -f deploy/otel/docker-compose.yml up -d` by itself
-recreates Alloy without it**, which silently disables delivery. Run
-`make openobserve-enable` afterwards.
+recreates Alloy without it**, which silently disables delivery. Use
+`make observability-up` or `make openobserve-enable` instead.
 
 Enabling or disabling recreates Alloy. Ingestion is briefly unavailable, and
 data still queued in Alloy for any backend can be lost.
@@ -109,6 +171,17 @@ read `deploy/otel/.env`.
 | `OPENOBSERVE_CPU_LIMIT` / `OPENOBSERVE_MEMORY_LIMIT` | `1.0` / `2G`                                           |
 | `OPENOBSERVE_TOKEN_NAME`                             | `graft-ai-alloy`                                       |
 | `OTEL_COMPOSE_FLAGS`                                 | empty; extra Compose files, such as the override below |
+| `OTEL_EXPECTED_LAN_ADDRESS`                          | unset; expected Alloy bind address when a host listener is configured |
+| `OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS`                | unset; expected cloudflared address when the tunnel profile is not loaded |
+
+Setup and status verify that Alloy trusts the configured `cloudflared` address.
+If an operator override publishes Alloy on the host, set
+`OTEL_EXPECTED_LAN_ADDRESS` to the intended bind address; without it the address
+is reported as UNVERIFIED. No host address is hard-coded.
+If a custom override changes the cloudflared IP, set
+`OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS` to that address; otherwise the override
+check is reported as UNVERIFIED. The base config's trusted proxy contract is
+still checked by `otel-validate`.
 
 ### Subnet conflicts
 
@@ -137,8 +210,8 @@ networks:
         - subnet: 192.168.250.0/24
 ```
 
-Pass `OTEL_COMPOSE_FLAGS="-f my-subnet.yml"` to **every** `make openobserve-*`
-command.
+Pass `OTEL_COMPOSE_FLAGS="-f my-subnet.yml"` to every `make observability-*`
+or `make openobserve-*` command that uses Compose.
 
 ## Dashboard
 
@@ -176,20 +249,54 @@ and do not follow redirects. This constrains these requests only; it is not a
 process-wide or container-wide egress-isolation guarantee.
 
 OpenObserve also creates an enabled token named `default`, which graft-ai does
-not use. Disable it the same way if nothing else needs it.
+not use. If no other consumer needs it, open **IAM → Ingestion Tokens**, select
+`default`, choose **Disable**, and verify that its status is disabled.
 
-OpenObserve cannot delete or rotate these tokens through this API; disable and
-replace them. `curl` prompts for the root password:
+### Replacing an ingestion token safely
+
+If setup reports that an existing credential was rejected (including HTTP 401
+or 403), stop. The guard preserves `openobserve-alloy.env` and does not rotate
+or replace it. Keep that file and the OpenObserve data volume together; the
+volume retains its original root login. Do not disable the old token first.
+
+When an Owner has approved preparing a replacement, pre-validate it separately
+with the existing root credential file. This validates the new token with a
+loopback ingest request without changing Alloy's active credential file:
 
 ```bash
-curl -fsS -u '<root e-mail>' -X PATCH \
-  -H 'Content-Type: application/json' -d '{"enabled": false}' \
-  "http://127.0.0.1:${OPENOBSERVE_HTTP_PORT:-5080}/api/${OPENOBSERVE_ORG:-default}/ingestion-tokens/${OPENOBSERVE_TOKEN_NAME:-graft-ai-alloy}" &&
-  OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
+replacement_name='graft-ai-alloy-next'
+stage_dir="$(mktemp -d)"
+chmod 700 "${stage_dir}"
+cp deploy/otel/secrets/openobserve.env "${stage_dir}/openobserve.env"
+chmod 600 "${stage_dir}/openobserve.env"
+OPENOBSERVE_SECRETS_DIR="${stage_dir}" \
+  OPENOBSERVE_TOKEN_NAME="${replacement_name}" \
+  bash deploy/otel/scripts/prepare-openobserve-credentials.sh
 ```
 
-Disabling takes effect immediately. Later runs keep the working replacement
-without repeating the variable.
+Review the result without printing credential contents. Preserve a mode-600 copy
+of the active `openobserve-alloy.env` in the staging directory before the
+exchange:
+
+```bash
+cp deploy/otel/secrets/openobserve-alloy.env \
+  "${stage_dir}/openobserve-alloy.env.previous"
+chmod 600 "${stage_dir}/openobserve-alloy.env.previous"
+```
+
+The staged token must pass the script's local ingestion check before an Owner explicitly exchanges
+`openobserve-alloy.env` for the staged file and enables delivery with the same
+`OPENOBSERVE_TOKEN_NAME`. Keep the prior file and token intact during this
+exchange.
+
+After the exchange, verify delivery in the operational backend. The external
+smoke's HTTP 2xx reports ingress receipt only; it is not delivery confirmation.
+Only after the Owner confirms backend delivery, open **IAM → Ingestion Tokens**,
+select the old token by name, choose **Disable**, and verify that its status is
+disabled. `make openobserve-disable` stops delivery; it does not disable an
+ingestion token. If backend confirmation is unavailable or incomplete,
+**HOLD**: keep the old token enabled and preserve both credential files and the
+volume. Do not infer that the replacement works from a local isolated smoke.
 
 ## Volumes and data
 

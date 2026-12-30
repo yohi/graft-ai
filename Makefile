@@ -1,4 +1,4 @@
-.PHONY: install fmt validate test typecheck plan apply dev deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke openobserve-up openobserve-enable openobserve-disable openobserve-down openobserve-logs openobserve-smoke openobserve-status analytics-secrets analytics-credentials-migrate-plan analytics-credentials-migrate analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-test-up analytics-test-migrate analytics-test-integration analytics-test-down analytics-collect analytics-analyze analytics-metabase-secrets analytics-metabase-up analytics-metabase-down analytics-metabase-status analytics-metabase-setup analytics-metabase-auth analytics-metabase-inventory analytics-metabase-plan analytics-metabase-apply analytics-metabase-dashboard-status analytics-scheduler-install analytics-scheduler-enable analytics-scheduler-disable analytics-scheduler-status analytics-scheduler-run
+.PHONY: install fmt validate test typecheck plan apply dev deploy-ollama deploy-provider-metrics deploy-dashboards deploy-alert-rules otel-worker-infrastructure render-otel-worker-config deploy-otel-worker otel-worker-test otel-worker-validate otel-worker-smoke clean setup-free-tier setup-grafana otel-node-preflight otel-contracts otel-alloy-test otel-validate otel-smoke openobserve-up openobserve-enable openobserve-disable openobserve-down openobserve-logs openobserve-smoke openobserve-status observability-setup observability-up observability-status observability-smoke observability-smoke-external observability-down analytics-secrets analytics-credentials-migrate-plan analytics-credentials-migrate analytics-up analytics-down analytics-roles analytics-migrate analytics-test analytics-test-up analytics-test-migrate analytics-test-integration analytics-test-down analytics-collect analytics-analyze analytics-metabase-secrets analytics-metabase-up analytics-metabase-down analytics-metabase-status analytics-metabase-setup analytics-metabase-auth analytics-metabase-inventory analytics-metabase-plan analytics-metabase-apply analytics-metabase-dashboard-status analytics-scheduler-install analytics-scheduler-enable analytics-scheduler-disable analytics-scheduler-status analytics-scheduler-run
 
 XDG_CONFIG_HOME ?= $(HOME)/.config
 ANALYTICS_SECRET_DIR ?= $(XDG_CONFIG_HOME)/graft-ai/analytics
@@ -15,6 +15,8 @@ METABASE_SOURCE_SECRET_DIR ?=
 OTEL_COMPOSE_FLAGS ?=
 OTEL_COMPOSE = docker compose -f deploy/otel/docker-compose.yml $(OTEL_COMPOSE_FLAGS)
 OPENOBSERVE_COMPOSE = docker compose -f deploy/otel/docker-compose.yml -f deploy/otel/docker-compose.openobserve.yml $(OTEL_COMPOSE_FLAGS) --profile openobserve
+OPENOBSERVE_DELIVERY_COMPOSE = $(OPENOBSERVE_COMPOSE) -f deploy/otel/docker-compose.openobserve-delivery.yml
+OPENOBSERVE_COMPOSE_VALIDATE = $(OPENOBSERVE_COMPOSE) config --format json | OTEL_EXPECTED_LAN_ADDRESS="$(OTEL_EXPECTED_LAN_ADDRESS)" OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS="$(OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS)" node deploy/otel/scripts/verify-openobserve-compose.mjs
 
 OTEL_PAYLOAD_STORE ?= d1
 OTEL_PAYLOAD_R2_DRAIN ?= false
@@ -51,6 +53,7 @@ test:
 	node --test tests/otel-worker-smoke.test.mjs
 	$(MAKE) otel-validate
 	node --test tests/otel-smoke-retry.test.mjs
+	node --test tests/observability-acceptance.test.mjs
 	node --test tests/openobserve-local.test.mjs
 	bash tests/setup-free-tier.test.sh
 	bash tests/manage-cloudflare-logpush-job.test.sh
@@ -82,7 +85,7 @@ openobserve-up:
 openobserve-enable:
 	bash deploy/otel/scripts/prepare-openobserve-credentials.sh
 	$(OTEL_COMPOSE) up -d --no-recreate tempo loki prometheus
-	$(OPENOBSERVE_COMPOSE) -f deploy/otel/docker-compose.openobserve-delivery.yml up -d --build --no-deps alloy
+	$(OPENOBSERVE_DELIVERY_COMPOSE) up -d --build --no-deps alloy
 
 openobserve-disable:
 	$(OTEL_COMPOSE) up -d --no-deps alloy
@@ -100,6 +103,29 @@ openobserve-smoke: otel-validate
 
 openobserve-status:
 	$(OPENOBSERVE_COMPOSE) ps openobserve alloy
+
+observability-setup:
+	$(MAKE) otel-validate
+	$(MAKE) openobserve-up
+	$(OPENOBSERVE_COMPOSE_VALIDATE)
+	bash deploy/otel/scripts/prepare-openobserve-credentials.sh
+
+observability-up: observability-setup
+	$(MAKE) openobserve-enable
+
+observability-status:
+	$(OPENOBSERVE_COMPOSE_VALIDATE)
+	$(OPENOBSERVE_COMPOSE) ps openobserve alloy tempo loki prometheus
+
+observability-smoke: otel-validate
+	bash deploy/otel/tests/openobserve-compose-smoke.test.sh
+
+observability-smoke-external:
+	bash deploy/otel/scripts/observability-external-smoke.sh
+
+observability-down:
+	$(MAKE) openobserve-disable
+	$(MAKE) openobserve-down
 
 otel-worker-test:
 	cd workers && npm run test:otel

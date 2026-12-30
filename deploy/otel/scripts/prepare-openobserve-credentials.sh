@@ -143,23 +143,23 @@ wait_for_openobserve() {
   die "OpenObserve is not reachable at ${OPENOBSERVE_URL}. Start it with 'make openobserve-up'."
 }
 
-# True when the Alloy env file already holds a working ingestion token.
-current_credential_works() {
-  read_existing_ingestion_credential || return 1
-  case "$(ingest_status "${AUTH_VALUE}")" in
-    200) return 0 ;;
-    401 | 403) return 1 ;;
-    *) die "Could not verify the existing credential; nothing was changed." ;;
-  esac
-}
-
 ensure_ingestion_token() {
   validate_openobserve_url
   validate_token_name || die "OPENOBSERVE_TOKEN_NAME must contain only letters, digits, hyphens, or underscores."
   wait_for_openobserve
-  if current_credential_works; then
-    printf '%s\n' "Ingestion credential is valid; nothing to do: ${ALLOY_ENV_FILE}"
-    return 0
+  if [ -e "${ALLOY_ENV_FILE}" ]; then
+    read_existing_ingestion_credential ||
+      die "An existing Alloy credential file is malformed or names another token; the credential was not changed."
+    case "$(ingest_status "${AUTH_VALUE}")" in
+      200)
+        printf '%s\n' "Ingestion credential is valid; nothing to do: ${ALLOY_ENV_FILE}"
+        return 0
+        ;;
+      401 | 403)
+        die "The existing Alloy ingestion credential was rejected; the credential was not changed. Verify or replace it manually after owner approval."
+        ;;
+      *) die "Could not verify the existing credential; nothing was changed." ;;
+    esac
   fi
 
   local tokens_url="${OPENOBSERVE_URL}/api/${ORG}/ingestion-tokens"

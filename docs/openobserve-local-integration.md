@@ -67,8 +67,10 @@ until the matching trace is inspected in the operational backends.
 For setup, both local and external smoke use a generated unique trace/span ID,
 23 input tokens, 11 output tokens, 34 total tokens, a 183 ms duration, and
 unique synthetic Prompt/Completion canaries. The local smoke reports a backend
-as PASS only after matching data is found and canaries are absent; unavailable
-or inconclusive backends are reported as SKIP or UNVERIFIED, not as success.
+as PASS only after matching data is found and both canaries are absent from the
+returned search response. This is not a guarantee that every record or backend
+was searched; unavailable or inconclusive backends are reported as SKIP or
+UNVERIFIED, not as success.
 
 ### Update
 
@@ -92,7 +94,7 @@ make observability-smoke
 | -------------------------------- | ---------------------------------------------- | ------------------ |
 | `openobserve.env`                | Root login (generated once, never overwritten) | OpenObserve, setup |
 | `openobserve-alloy.env`          | Alloy's `Authorization` header only            | Alloy              |
-| `openobserve-alloy.env.previous` | The header that was last replaced              | Nothing            |
+| `openobserve-alloy.env.previous` | Previously active header, retained for recovery | Nothing            |
 
 To choose the root e-mail, set `OPENOBSERVE_ROOT_EMAIL` before the first
 `openobserve-up`.
@@ -246,18 +248,49 @@ process-wide or container-wide egress-isolation guarantee.
 OpenObserve also creates an enabled token named `default`, which graft-ai does
 not use. Disable it the same way if nothing else needs it.
 
-OpenObserve cannot delete or rotate these tokens through this API; disable and
-replace them. `curl` prompts for the root password:
+### Replacing an ingestion token safely
+
+If setup reports that an existing credential was rejected (including HTTP 401
+or 403), stop. The guard preserves `openobserve-alloy.env` and does not rotate
+or replace it. Keep that file and the OpenObserve data volume together; the
+volume retains its original root login. Do not disable the old token first.
+
+When an Owner has approved preparing a replacement, pre-validate it separately
+with the existing root credential file. This validates the new token with a
+loopback ingest request without changing Alloy's active credential file:
 
 ```bash
-curl -fsS -u '<root e-mail>' -X PATCH \
-  -H 'Content-Type: application/json' -d '{"enabled": false}' \
-  "http://127.0.0.1:${OPENOBSERVE_HTTP_PORT:-5080}/api/${OPENOBSERVE_ORG:-default}/ingestion-tokens/${OPENOBSERVE_TOKEN_NAME:-graft-ai-alloy}" &&
-  OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
+replacement_name='graft-ai-alloy-next'
+stage_dir="$(mktemp -d)"
+chmod 700 "${stage_dir}"
+cp deploy/otel/secrets/openobserve.env "${stage_dir}/openobserve.env"
+chmod 600 "${stage_dir}/openobserve.env"
+OPENOBSERVE_SECRETS_DIR="${stage_dir}" \
+  OPENOBSERVE_TOKEN_NAME="${replacement_name}" \
+  bash deploy/otel/scripts/prepare-openobserve-credentials.sh
 ```
 
-Disabling takes effect immediately. Later runs keep the working replacement
-without repeating the variable.
+Review the result without printing credential contents. Preserve a mode-600 copy
+of the active `openobserve-alloy.env` in the staging directory before the
+exchange:
+
+```bash
+cp deploy/otel/secrets/openobserve-alloy.env \
+  "${stage_dir}/openobserve-alloy.env.previous"
+chmod 600 "${stage_dir}/openobserve-alloy.env.previous"
+```
+
+The staged token must pass the script's local ingestion check before an Owner explicitly exchanges
+`openobserve-alloy.env` for the staged file and enables delivery with the same
+`OPENOBSERVE_TOKEN_NAME`. Keep the prior file and token intact during this
+exchange.
+
+After the exchange, verify delivery in the operational backend. The external
+smoke's HTTP 2xx reports ingress receipt only; it is not delivery confirmation.
+Disable the old token only after the Owner confirms backend delivery. If that
+confirmation is unavailable or incomplete, **HOLD**: keep the old token enabled
+and preserve both credential files and the volume. Do not infer that the
+replacement works from a local isolated smoke.
 
 ## Volumes and data
 

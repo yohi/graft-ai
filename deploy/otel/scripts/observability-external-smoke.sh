@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 
 external_url="${OTEL_SMOKE_EXTERNAL_URL:-}"
-if [[ ! "${external_url}" =~ ^https://[^/@[:space:]]+(/[^[:space:]]*)?$ ]]; then
+if ! node -e '
+  try {
+    const url = new URL(process.argv[1]);
+    if (
+      url.protocol !== "https:" ||
+      !url.hostname ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      /[*{}\[\],]/.test(url.href)
+    ) process.exit(1);
+  } catch {
+    process.exit(1);
+  }
+' "${external_url}" >/dev/null 2>&1; then
   printf '%s\n' 'Set OTEL_SMOKE_EXTERNAL_URL to an HTTPS OTel endpoint before running external smoke.' >&2
   exit 2
 fi
@@ -53,8 +69,9 @@ set +e
 status="$(
   printf 'CF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\nAuthorization: Bearer %s\nContent-Type: application/x-protobuf\n' \
     "${access_id}" "${access_secret}" "${bearer_token}" |
-    curl --silent --show-error --max-time 30 --output /dev/null \
+    curl -q --silent --max-time 30 --output /dev/null \
       --write-out '%{http_code}' --request POST --header @- \
+      --proxy '' --noproxy '*' --globoff --proto '=https' \
       --data-binary "@${payload_file}" "${external_url}"
 )"
 curl_status=$?

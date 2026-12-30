@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   canariesAbsent,
+  acceptsSyntheticSearchResponse,
   matchesRecentSyntheticMetric,
   matchesSyntheticLokiTrace,
   matchesSyntheticTrace,
@@ -23,63 +24,169 @@ test("trace matches only the requested synthetic trace with both canaries absent
     attributes: { payload_dropped: true },
   };
   assert.equal(matchesSyntheticTrace(trace, acceptance), true);
+  const traceWithPrompt = { ...trace, body: acceptance.promptCanary };
+  assert.equal(matchesSyntheticTrace(traceWithPrompt, acceptance), true);
+  assert.equal(canariesAbsent(traceWithPrompt, acceptance), false);
   assert.equal(
-    matchesSyntheticTrace(
-      { ...trace, body: acceptance.promptCanary },
-      acceptance,
-    ),
+    matchesSyntheticTrace({ ...trace, trace_id: "different" }, acceptance),
     false,
   );
-  assert.equal(matchesSyntheticTrace({ ...trace, trace_id: "different" }, acceptance), false);
+});
+
+test("search acceptance rejects clean and canary-bearing records mixed across columns or records", () => {
+  const cleanTrace = {
+    trace_id: acceptance.traceId,
+    gen_ai_response_model: acceptance.model,
+    span_id: "0123456789abcdef",
+  };
+  const positiveMatch = (response) =>
+    response.hits?.some((hit) =>
+      matchesSyntheticTrace(hit, {
+        traceId: acceptance.traceId,
+        model: acceptance.model,
+      }),
+    );
+  const cleanAndPromptLeak = {
+    hits: [cleanTrace, { unrelated_column: acceptance.promptCanary }],
+  };
+  const cleanAndCompletionLeak = {
+    hits: [cleanTrace, { message: acceptance.completionCanary }],
+  };
+
+  assert.equal(positiveMatch(cleanAndPromptLeak), true);
+  assert.equal(positiveMatch(cleanAndCompletionLeak), true);
+  assert.throws(
+    () =>
+      acceptsSyntheticSearchResponse(cleanAndPromptLeak, {
+        ...acceptance,
+        positiveMatch,
+      }),
+    /canary detected/i,
+  );
+  assert.throws(
+    () =>
+      acceptsSyntheticSearchResponse(cleanAndCompletionLeak, {
+        ...acceptance,
+        positiveMatch,
+      }),
+    /canary detected/i,
+  );
+  assert.equal(
+    acceptsSyntheticSearchResponse(
+      { hits: [cleanTrace] },
+      {
+        ...acceptance,
+        positiveMatch,
+      },
+    ),
+    true,
+  );
+});
+
+test("search acceptance rejects canaries in a different Loki stream", () => {
+  const response = {
+    data: {
+      result: [
+        {
+          values: [
+            [
+              "1",
+              JSON.stringify({
+                trace_id: acceptance.traceId,
+                payload_dropped: true,
+              }),
+            ],
+          ],
+        },
+        {
+          values: [
+            ["2", JSON.stringify({ note: acceptance.completionCanary })],
+          ],
+        },
+      ],
+    },
+  };
+  assert.throws(
+    () =>
+      acceptsSyntheticSearchResponse(response, {
+        ...acceptance,
+        positiveMatch: (value) => matchesSyntheticLokiTrace(value, acceptance),
+      }),
+    /canary detected/i,
+  );
 });
 
 test("Loki requires the target trace and a redacted record before canary absence passes", () => {
   const response = {
     data: {
-      result: [{
-        values: [[
-          "1",
-          JSON.stringify({
-            trace_id: acceptance.traceId,
-            payload_dropped: true,
-          }),
-        ]],
-      }],
+      result: [
+        {
+          values: [
+            [
+              "1",
+              JSON.stringify({
+                trace_id: acceptance.traceId,
+                payload_dropped: true,
+              }),
+            ],
+          ],
+        },
+      ],
     },
   };
   assert.equal(matchesSyntheticLokiTrace(response, acceptance), true);
-  assert.equal(
-    matchesSyntheticLokiTrace(
-      { data: { result: [{ values: [["1", acceptance.promptCanary]] }] } },
-      acceptance,
-    ),
-    false,
-  );
+  const leaked = {
+    data: { result: [{ values: [["1", acceptance.promptCanary]] }] },
+  };
+  assert.equal(matchesSyntheticLokiTrace(leaked, acceptance), false);
+  assert.equal(canariesAbsent(leaked, acceptance), false);
 });
 
 test("Prometheus requires a recent matching sample and does not accept old or canary-bearing data", () => {
   const now = 1_800_000_000_000;
   const response = {
     data: {
-      result: [{
-        metric: {
-          __name__: "ai_gateway_requests_total",
-          model: acceptance.model,
-          provider: "graft-acceptance-provider",
-          gateway: "graft-acceptance",
-          env: "synthetic-acceptance",
-          status_code: "200",
+      result: [
+        {
+          metric: {
+            __name__: "ai_gateway_requests_total",
+            model: acceptance.model,
+            provider: "graft-acceptance-provider",
+            gateway: "graft-acceptance",
+            env: "synthetic-acceptance",
+            status_code: "200",
+          },
+          value: [now / 1000, "1"],
         },
-        value: [now / 1000, "1"],
-      }],
+      ],
     },
   };
-  assert.equal(matchesRecentSyntheticMetric(response, { ...acceptance, now }), true);
   assert.equal(
-    matchesRecentSyntheticMetric(response, { ...acceptance, now: now + 601_000 }),
+    matchesRecentSyntheticMetric(response, { ...acceptance, now }),
+    true,
+  );
+  assert.equal(
+    matchesRecentSyntheticMetric(response, {
+      ...acceptance,
+      now: now + 601_000,
+    }),
     false,
   );
-  assert.equal(canariesAbsent({ body: acceptance.completionCanary }, acceptance), false);
+  const leaked = { body: acceptance.completionCanary };
+  assert.equal(canariesAbsent(leaked, acceptance), false);
+  assert.equal(
+    matchesRecentSyntheticMetric(
+      {
+        data: {
+          result: [
+            { ...response.data.result[0], body: acceptance.completionCanary },
+          ],
+        },
+      },
+      { ...acceptance, now },
+    ),
+    true,
+  );
 });
 
 test("Compose validation matches the trusted proxy address and reports a private bind explicitly", () => {
@@ -87,12 +194,14 @@ test("Compose validation matches the trusted proxy address and reports a private
     services: {
       alloy: {
         environment: { OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.10/32" },
-        ports: [{
-          host_ip: "192.168.1.103",
-          published: "4318",
-          target: 4318,
-          protocol: "tcp",
-        }],
+        ports: [
+          {
+            host_ip: "192.168.1.103",
+            published: "4318",
+            target: 4318,
+            protocol: "tcp",
+          },
+        ],
       },
       cloudflared: { networks: { otel: { ipv4_address: "192.168.1.10" } } },
     },
@@ -144,7 +253,9 @@ test("Compose validation does not pass an override when its trusted proxy addres
     verifyOpenObserveCompose(
       {
         services: {
-          alloy: { environment: { OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.10/32" } },
+          alloy: {
+            environment: { OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.10/32" },
+          },
         },
       },
       { expectedTrustedProxyAddress: "192.168.1.10" },

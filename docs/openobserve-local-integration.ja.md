@@ -68,9 +68,9 @@ Traces／Logs／Metrics、Tempo、Loki、Prometheus への配送を確認しま�
 
 Setup では一意な Trace ID／Span ID、Input 23 token、Output 11 token、Total 34
 token、183 ms の合成 span と、合成 Prompt／Completion Canary を生成します。
-ローカル smoke は対象データを確認し、Canary が存在しない場合にだけ Backend を
-PASS とします。確認不能や反映待ちの終了は SKIP または UNVERIFIED とし、成功扱い
-しません。
+ローカル smoke は対象データを確認し、取得した検索応答に両方の Canary がない場合にだけ
+Backend を PASS とします。これは全レコードや全 Backend を検索した保証ではありません。
+確認不能や反映待ちの終了は SKIP または UNVERIFIED とし、成功扱いしません。
 
 ### 更新
 
@@ -94,7 +94,7 @@ make observability-smoke
 | --------------------------------- | --------------------------------------------- | ------------------------- |
 | `openobserve.env`                 | Root ログイン（初回のみ生成し、上書きしない） | OpenObserve、セットアップ |
 | `openobserve-alloy.env`           | Alloy の `Authorization` ヘッダーのみ         | Alloy                     |
-| `openobserve-alloy.env.previous`  | 直前に置き換えたヘッダー                      | なし                      |
+| `openobserve-alloy.env.previous`  | 交換前のヘッダー。復旧用に保持                 | なし                      |
 
 Root のメールアドレスを指定する場合は、初回の `openobserve-up` の前に
 `OPENOBSERVE_ROOT_EMAIL` を設定します。
@@ -242,18 +242,45 @@ redirectも追従しません。これは対象requestだけの制約であり�
 OpenObserve は `default` という有効な token も自動作成します。graft-ai は
 使わないため、他で不要なら同じ手順で無効化してください。
 
-この API では token の削除やローテーションはできないため、無効化して別名で
-発行し直します。`curl` が Root パスワードの入力を求めます。
+### Ingestion Token の安全な交換
+
+Setup が既存 Credential の拒否（HTTP 401／403 を含む）を報告した場合は停止します。
+ガードは `openobserve-alloy.env` を保持し、自動交換・ローテーションしません。既存
+ファイルと OpenObserve のデータ Volume を一緒に保全してください。Volume には初回起動時の
+Root ログイン情報が保持されるため、先に旧 token を無効化しないでください。
+
+Owner が交換用 token の準備を承認した場合は、既存 Root Credential を使い、別の staging
+directory で事前検証します。Alloy が使う有効な Credential ファイルは変更されません。
 
 ```bash
-curl -fsS -u '<root e-mail>' -X PATCH \
-  -H 'Content-Type: application/json' -d '{"enabled": false}' \
-  "http://127.0.0.1:${OPENOBSERVE_HTTP_PORT:-5080}/api/${OPENOBSERVE_ORG:-default}/ingestion-tokens/${OPENOBSERVE_TOKEN_NAME:-graft-ai-alloy}" &&
-  OPENOBSERVE_TOKEN_NAME=graft-ai-alloy-2 make openobserve-enable
+replacement_name='graft-ai-alloy-next'
+stage_dir="$(mktemp -d)"
+chmod 700 "${stage_dir}"
+cp deploy/otel/secrets/openobserve.env "${stage_dir}/openobserve.env"
+chmod 600 "${stage_dir}/openobserve.env"
+OPENOBSERVE_SECRETS_DIR="${stage_dir}" \
+  OPENOBSERVE_TOKEN_NAME="${replacement_name}" \
+  bash deploy/otel/scripts/prepare-openobserve-credentials.sh
 ```
 
-無効化は直ちに反映されます。以後は変数を指定しなくても、有効な新しい token を
-使い続けます。
+Credential の内容は表示せず、実行結果だけを確認します。交換前に有効な
+`openobserve-alloy.env` を mode 600 で staging directory に保全します。
+
+```bash
+cp deploy/otel/secrets/openobserve-alloy.env \
+  "${stage_dir}/openobserve-alloy.env.previous"
+chmod 600 "${stage_dir}/openobserve-alloy.env.previous"
+```
+
+スクリプトの loopback ingest 検証に合格した後、Owner が明示的に `openobserve-alloy.env` を staging 側のファイルと交換し、
+同じ `OPENOBSERVE_TOKEN_NAME` を指定して配送を有効化します。交換中も旧ファイルと旧 token は
+保持してください。
+
+交換後は実運用 Backend で配送を確認します。外部 smoke の HTTP 2xx は ingress 受信の確認のみで、
+配送確認ではありません。Owner が Backend 配送を確認した後に限り、旧 token を無効化します。
+確認できない、または不完全な場合は **HOLD** とし、旧 token を有効なままにして両方の
+Credential ファイルと Volume を保全してください。隔離したローカル smoke の結果を実運用配送の
+確認として扱わないでください。
 
 ## Volume とデータの保護
 

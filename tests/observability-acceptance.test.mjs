@@ -33,6 +33,11 @@ test("trace matches only the requested synthetic trace with both canaries absent
   );
 });
 
+test("canary absence handles values that JSON.stringify cannot serialize", () => {
+  assert.equal(canariesAbsent(undefined, acceptance), true);
+  assert.equal(canariesAbsent(undefined, {}), true);
+});
+
 test("search acceptance rejects clean and canary-bearing records mixed across columns or records", () => {
   const cleanTrace = {
     trace_id: acceptance.traceId,
@@ -239,6 +244,28 @@ test("Compose validation rejects wildcard binds and mismatched trusted proxy add
         },
       }),
     /wildcard/i,
+  );
+});
+
+test("Compose validation rejects a rendered trusted proxy address that differs from the expected override", () => {
+  assert.throws(
+    () =>
+      verifyOpenObserveCompose(
+        {
+          services: {
+            alloy: {
+              environment: {
+                OTEL_TRUSTED_PROXY_CIDRS: "192.168.1.10/32",
+              },
+            },
+            cloudflared: {
+              networks: { otel: { ipv4_address: "192.168.1.10" } },
+            },
+          },
+        },
+        { expectedTrustedProxyAddress: "192.168.1.11" },
+      ),
+    /does not match OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS/i,
   );
 });
 

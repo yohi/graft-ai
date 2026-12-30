@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -105,12 +106,19 @@ func writePayload(path string, payload []byte) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
 	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
 		return err
 	}
-	_, err = file.Write(payload)
-	return err
+	return writeAndClose(file, payload)
+}
+
+func writeAndClose(file io.WriteCloser, payload []byte) error {
+	written, writeErr := file.Write(payload)
+	if writeErr == nil && written != len(payload) {
+		writeErr = io.ErrShortWrite
+	}
+	return errors.Join(writeErr, file.Close())
 }
 
 func stringAttribute(key, value string) *commonpb.KeyValue {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +12,27 @@ import (
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	"google.golang.org/protobuf/proto"
 )
+
+type closeErrorWriter struct {
+	closeErr error
+}
+
+func (w closeErrorWriter) Write(payload []byte) (int, error) {
+	return len(payload), nil
+}
+
+func (w closeErrorWriter) Close() error {
+	return w.closeErr
+}
+
+var _ io.WriteCloser = closeErrorWriter{}
+
+func TestWriteAndCloseReturnsCloseError(t *testing.T) {
+	wantErr := errors.New("close failed")
+	if err := writeAndClose(closeErrorWriter{closeErr: wantErr}, []byte("payload")); !errors.Is(err, wantErr) {
+		t.Fatalf("writeAndClose error = %v, want %v", err, wantErr)
+	}
+}
 
 func TestWritePayloadCreatesPrivateFileAndDoesNotOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "acceptance.pb")

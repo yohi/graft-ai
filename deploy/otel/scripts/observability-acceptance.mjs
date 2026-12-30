@@ -1,5 +1,5 @@
 export function canariesAbsent(value, { promptCanary, completionCanary } = {}) {
-  const serialized = JSON.stringify(value);
+  const serialized = JSON.stringify(value) ?? "";
   return (
     (!promptCanary || !serialized.includes(promptCanary)) &&
     (!completionCanary || !serialized.includes(completionCanary))

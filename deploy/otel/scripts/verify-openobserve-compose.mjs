@@ -17,8 +17,17 @@ export function verifyOpenObserveCompose(
   )
     .split(",")
     .map((cidr) => cidr.trim());
-  const tunnelAddress =
-    cloudflared?.networks?.otel?.ipv4_address || expectedTrustedProxyAddress;
+  const renderedTunnelAddress = cloudflared?.networks?.otel?.ipv4_address;
+  if (
+    renderedTunnelAddress &&
+    expectedTrustedProxyAddress &&
+    renderedTunnelAddress !== expectedTrustedProxyAddress
+  ) {
+    throw new Error(
+      "cloudflared address does not match OTEL_EXPECTED_TRUSTED_PROXY_ADDRESS",
+    );
+  }
+  const tunnelAddress = renderedTunnelAddress || expectedTrustedProxyAddress;
   let trustedProxyResult;
   if (!tunnelAddress) {
     trustedProxyResult =

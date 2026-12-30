@@ -35,20 +35,22 @@ function tempSecrets(t) {
   return dir;
 }
 
-async function runSmokeWithTempoResponse(t, tempoResponse) {
+async function runSmokeWithTempoResponse(t, tempoResponse, options = {}) {
   const dir = tempSecrets(t);
   const traceId = "0123456789abcdef0123456789abcdef";
   const spanId = "0123456789abcdef";
   const model = `graft-acceptance-model-${traceId.slice(0, 8)}`;
+  const traceSearchBodyFile = join(dir, "trace-search-body.json");
   const preload = join(dir, "fetch-mock.mjs");
   writeFileSync(
     preload,
     `
+import { writeFileSync } from "node:fs";
 globalThis.setTimeout = (callback, _delay, ...args) => {
   queueMicrotask(() => callback(...args));
   return 0;
 };
-globalThis.fetch = async (input) => {
+globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   if (url.endsWith("/healthz")) {
     return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
@@ -57,6 +59,7 @@ globalThis.fetch = async (input) => {
     return new Response(JSON.stringify({ reason: "accepted" }), { status: 200 });
   }
   if (url.includes("?type=traces")) {
+    writeFileSync(${JSON.stringify(traceSearchBodyFile)}, init.body);
     return new Response(JSON.stringify({ hits: [
       { trace_id: ${JSON.stringify(traceId)}, gen_ai_response_model: ${JSON.stringify(model)} },
     ] }), { status: 200 });
@@ -107,6 +110,8 @@ globalThis.fetch = async (input) => {
         OTEL_OPENOBSERVE_ROOT_PASSWORD: "synthetic-root-password",
         OTEL_SMOKE_TRACE_ID: traceId,
         OTEL_SMOKE_SPAN_ID: spanId,
+        OTEL_SMOKE_TRACE_START_TIME_UNIX_NANO:
+          options.traceStartTimeUnixNano ?? "",
         OTEL_SMOKE_TEMPO_URL: "https://tempo.synthetic.invalid",
         OTEL_OPENOBSERVE_STARTUP_SETTLE_SECONDS: "0",
         OTEL_OPENOBSERVE_FLUSH_WAIT_SECONDS: "0",
@@ -121,7 +126,10 @@ globalThis.fetch = async (input) => {
     child.once("error", reject);
     child.once("close", resolveCode);
   });
-  return { exitCode, output };
+  const traceSearchBody = existsSync(traceSearchBodyFile)
+    ? JSON.parse(readFileSync(traceSearchBodyFile, "utf8"))
+    : null;
+  return { exitCode, output, traceSearchBody };
 }
 
 async function fakeOpenObserve(t, tokens = [], options = {}) {
@@ -556,6 +564,27 @@ test("OpenObserve smoke does not case-fold a Base64 Tempo trace ID", async (t) =
 
   assert.notEqual(exitCode, 0);
   assert.match(output, /Backend tempo=UNVERIFIED/);
+});
+
+test("OpenObserve smoke searches from the synthetic span start after a long build", async (t) => {
+  const traceStartTimeUnixNano = String(
+    BigInt(Date.now() - 30 * 60 * 1000) * 1_000_000n,
+  );
+  const { exitCode, output, traceSearchBody } = await runSmokeWithTempoResponse(
+    t,
+    {
+      status: 200,
+      body: { traceId: "0123456789abcdef0123456789abcdef" },
+    },
+    { traceStartTimeUnixNano },
+  );
+  assert.equal(exitCode, 0, output);
+  assert.ok(traceSearchBody, "trace search request must be captured");
+  assert.ok(
+    traceSearchBody.query.start_time <=
+      Number(BigInt(traceStartTimeUnixNano) / 1000n),
+    "search window must include the generated span start",
+  );
 });
 
 test("OpenObserve smoke keeps ordinary secondary failures attributed to their backend", async (t) => {
@@ -1099,6 +1128,10 @@ test("isolated OpenObserve smoke sends a generated Protobuf payload with bounded
       composeSmoke.indexOf('payload_summary="$(\n') <
         composeSmoke.indexOf("# Phase 2:"),
     "fixture generation must happen after token provisioning and before Phase 2",
+  );
+  assert.match(
+    composeSmoke,
+    /OTEL_SMOKE_TRACE_START_TIME_UNIX_NANO: "\$\{trace_start_time_unix_nano\}"/,
   );
   assert.match(smoke, /metricModel/);
   assert.match(

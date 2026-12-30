@@ -166,6 +166,7 @@ provision_ingestion_token
 
 # Generate the fixture after Phase 1 so its span timestamp remains inside the
 # backend search window when Phase 2 starts.
+trace_start_time_unix_nano="$(date +%s)000000000"
 payload_summary="$(
   cd "${alloy_module}"
   GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go run ./cmd/otel-acceptance \
@@ -205,6 +206,7 @@ services:
       OTEL_SMOKE_PROTOBUF_FILE: /tmp/synthetic-acceptance.pb
       OTEL_SMOKE_TRACE_ID: ${trace_id}
       OTEL_SMOKE_SPAN_ID: ${span_id}
+      OTEL_SMOKE_TRACE_START_TIME_UNIX_NANO: "${trace_start_time_unix_nano}"
       OTEL_SMOKE_PROMETHEUS_URL: http://prometheus:9090
       OTEL_SMOKE_LOKI_URL: http://loki:3100
       OTEL_SMOKE_TEMPO_URL: http://tempo:3200

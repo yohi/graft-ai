@@ -18,6 +18,8 @@ const openobserveAuthEnv = process.env.OTEL_OPENOBSERVE_AUTHORIZATION;
 const rootEmail = process.env.OTEL_OPENOBSERVE_ROOT_EMAIL;
 const rootPassword = process.env.OTEL_OPENOBSERVE_ROOT_PASSWORD;
 const protobufFile = process.env.OTEL_SMOKE_PROTOBUF_FILE;
+const traceStartTimeUnixNano =
+  process.env.OTEL_SMOKE_TRACE_START_TIME_UNIX_NANO;
 const traceIdHex = process.env.OTEL_SMOKE_TRACE_ID || fixtureTraceIdHex;
 const model =
   process.env.OTEL_SMOKE_MODEL ||
@@ -153,7 +155,9 @@ function requireCanarySafeSearchResponse(response, positiveMatch) {
 
 function searchBody(type, sql) {
   const end = nowMicros();
-  const start = end - 600_000_000n; // 10 minutes
+  const start = traceStartTimeUnixNano
+    ? BigInt(traceStartTimeUnixNano) / 1000n - 60_000_000n
+    : end - 600_000_000n; // 10 minutes
   return {
     query: {
       sql,
